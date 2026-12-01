@@ -5,23 +5,29 @@ on:
     branches: [main]
     paths:
       - 'source.zip.b64'
+      - 'app/**'
       - '.github/workflows/android.yml'
+permissions:
+  contents: read
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Restore source archive
+      - name: Restore source and apply tracked Kotlin files
         run: |
           base64 -d source.zip.b64 > source.zip
           mkdir project
           unzip -q source.zip -d project
-      - name: Give the new app its own Android identity
+          cp -a app/. project/app/
+      - name: Set AI Nottebook identity and version
         working-directory: project
         run: |
-          sed -i 's/com\.tt\.notebook/com.tt.ainottebook/g' app/build.gradle.kts
+          sed -i 's/applicationId = "com.tt.notebook"/applicationId = "com.tt.ainottebook"/' app/build.gradle.kts
+          sed -i 's/versionCode = 1/versionCode = 2/; s/versionName = "0.1.0"/versionName = "0.2.0"/' app/build.gradle.kts
           sed -i 's/android:name="\.MainActivity"/android:name="com.tt.notebook.MainActivity"/' app/src/main/AndroidManifest.xml
           sed -i 's/TT Notebook/AI Nottebook/g' app/src/main/AndroidManifest.xml
+          grep -F 'applicationId = "com.tt.ainottebook"' app/build.gradle.kts
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -32,8 +38,17 @@ jobs:
       - name: Build debug APK
         working-directory: project
         run: gradle assembleDebug --no-daemon
+      - name: Verify APK identity and signature
+        run: |
+          APK=project/app/build/outputs/apk/debug/app-debug.apk
+          TOOLS=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          "$TOOLS/aapt" dump badging "$APK" | tee apk-info.txt
+          grep -F "package: name='com.tt.ainottebook' versionCode='2' versionName='0.2.0'" apk-info.txt
+          "$TOOLS/apksigner" verify --verbose "$APK"
+          mkdir -p dist
+          cp "$APK" dist/AI-Nottebook-0.2.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: ai-nottebook-debug-apk
-          path: project/app/build/outputs/apk/debug/app-debug.apk
+          name: ai-nottebook-0.2-apk
+          path: dist/AI-Nottebook-0.2.apk
           if-no-files-found: error
