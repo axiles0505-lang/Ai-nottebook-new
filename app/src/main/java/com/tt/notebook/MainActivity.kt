@@ -84,6 +84,18 @@ private fun classify(text: String): String {
         else -> "Заметки"
     }
 }
+private fun suggestExpense(text:String):Pair<String,String> {
+    val r=Regex("""(?i)(?<![\d.,])(\d+(?:[.,]\d+)?)(?:\s*(тыс(?:яч[аи]?)?\.?|млн|миллион(?:а|ов)?))?\s*(₽|€|\$|руб(?:лей|ля|ль)?\.?|евро|доллар(?:а|ов)?|RUB|EUR|USD)(?![\p{L}])""")
+    val hits=r.findAll(text).toList()
+    if(hits.size!=1) return "" to ""
+    val m=hits[0]
+    val number=m.groupValues[1].replace(',','.').toBigDecimalOrNull() ?: return "" to ""
+    val unit=m.groupValues[2].lowercase(Locale.ROOT)
+    val multiplier=when { unit.startsWith("тыс")->1000; unit.startsWith("млн")||unit.startsWith("миллион")->1000000; else->1 }
+    val raw=m.groupValues[3].lowercase(Locale.ROOT)
+    val currency=when { raw=="₽"||raw=="rub"||raw.startsWith("руб")->"RUB"; raw=="€"||raw=="eur"||raw=="евро"->"EUR"; else->"USD" }
+    return number.multiply(java.math.BigDecimal(multiplier)).stripTrailingZeros().toPlainString() to currency
+}
 private fun localFormat(text: String): String {
     val s = text.trim().replace(Regex("\\s+"), " ")
     if (s.isEmpty()) return ""
@@ -117,6 +129,7 @@ class MainActivity : ComponentActivity() {
     private var aiResult by mutableStateOf<String?>(null)
     private var aiCategory by mutableStateOf("")
     private var aiSource = ""
+    private var aiTargetId: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -161,7 +174,7 @@ class MainActivity : ComponentActivity() {
     }
     private fun saveDraft(audio: String = "") {
         if(draft.isBlank() && audio.isBlank()) return
-        val content = draft.trim().ifBlank { "Аудиозапись" }
+        val content = localFormat(draft).ifBlank { "Аудиозапись" }
         val kind = if(draftKind in kinds) draftKind else classify(content)
         notes = listOf(Entry(text=content,kind=kind,project=project.trim().ifBlank{"Личное"},audio=audio))+notes
         draft = ""; partial = ""; rememberDraft(); persist()
@@ -359,13 +372,13 @@ class MainActivity : ComponentActivity() {
             } catch(_:Exception) { handler.post { message="Не удалось открыть копию. Текущие заметки не удалены." } }
         }
     }
-    private fun processAi() {
-        val original=draft.trim()
+    private fun processAi(entry:Entry?=null) {
+        val original=(entry?.text ?: draft).trim()
         if(original.isBlank() || aiBusy) return
         if(aiUrl.isBlank() || aiModel.isBlank()) { message="Настрой HTTPS-адрес и модель в разделе «Настройки»."; return }
         val url=try { URL(aiUrl).also { require(it.protocol=="https" && it.host.isNotBlank() && it.userInfo==null) } } catch(_:Exception) { message="Нужен корректный HTTPS-адрес."; return }
         val token=aiToken; val model=aiModel
-        aiBusy=true; aiSource=original
+        aiBusy=true; aiSource=original; aiTargetId=entry?.id
         io.execute {
             var c:HttpsURLConnection?=null
             try {
@@ -400,6 +413,7 @@ class MainActivity : ComponentActivity() {
         var edit by remember { mutableStateOf<Entry?>(null) }
         var remove by remember { mutableStateOf<Entry?>(null) }
         var consent by remember { mutableStateOf(false) }
+        var consentEntry by remember { mutableStateOf<Entry?>(null) }
         var pendingMode by remember { mutableStateOf("speech") }
         var now by remember { mutableStateOf(System.currentTimeMillis()) }
         val mic=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -444,7 +458,7 @@ class MainActivity : ComponentActivity() {
                                 OutlinedButton(onClick={start("audio")},modifier=Modifier.fillMaxWidth()) { Text("Записать аудио офлайн") }
                                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                                     OutlinedButton(onClick={ draft=localFormat(draft); if(draftKind=="Авто") draftKind=classify(draft); rememberDraft() },enabled=draft.isNotBlank(),modifier=Modifier.weight(1f)) { Text("Упорядочить") }
-                                    OutlinedButton(onClick={consent=true},enabled=draft.isNotBlank()&&!aiBusy,modifier=Modifier.weight(1f)) { Text(if(aiBusy) "Обработка…" else "ИИ") }
+                                    OutlinedButton(onClick={consentEntry=null;consent=true},enabled=draft.isNotBlank()&&!aiBusy,modifier=Modifier.weight(1f)) { Text(if(aiBusy) "Обработка…" else "ИИ") }
                                 }
                                 Button(onClick={saveDraft()},enabled=draft.isNotBlank(),modifier=Modifier.fillMaxWidth()) { Text("Сохранить") }
                             } else {
@@ -494,6 +508,7 @@ class MainActivity : ComponentActivity() {
                             }
                             Row {
                                 TextButton(onClick={edit=n}){Text("Изменить")}
+                                TextButton(onClick={consentEntry=n;consent=true},enabled=!aiBusy&&mode=="idle"){Text("ИИ")}
                                 TextButton(onClick={remove=n}){Text("Удалить",color=MaterialTheme.colorScheme.error)}
                             }
                         }
@@ -519,10 +534,17 @@ class MainActivity : ComponentActivity() {
                 Text("Распознавание Android может использовать интернет. Для полностью локальной записи выбирай «Аудио офлайн».",style=MaterialTheme.typography.bodySmall)
             }
         },confirmButton={TextButton(onClick={prefs.edit().putString("ai_url",aiUrl.trim()).putString("ai_model",aiModel.trim()).apply();aiUrl=aiUrl.trim();aiModel=aiModel.trim();settings=false}){Text("Готово")}})
-        if(consent) AlertDialog(onDismissRequest={consent=false},title={Text("Обработать текст ИИ?")},text={Text("Черновик будет отправлен на настроенный HTTPS-сервис. Аудио не отправляется. Результат нужно проверить перед сохранением.")},confirmButton={TextButton(onClick={consent=false;processAi()}){Text("Отправить")}},dismissButton={TextButton(onClick={consent=false}){Text("Отмена")}})
+        if(consent) AlertDialog(onDismissRequest={consent=false},title={Text("Обработать текст ИИ?")},text={Text("Черновик будет отправлен на настроенный HTTPS-сервис. Аудио не отправляется. Результат нужно проверить перед сохранением.")},confirmButton={TextButton(onClick={consent=false;processAi(consentEntry);consentEntry=null}){Text("Отправить")}},dismissButton={TextButton(onClick={consent=false}){Text("Отмена")}})
         aiResult?.let { result ->
             AlertDialog(onDismissRequest={aiResult=null},title={Text("Предложение ИИ")},text={Text(result,modifier=Modifier.verticalScroll(rememberScrollState()))},confirmButton={TextButton(onClick={
-                if(draft.trim()==aiSource) { draft=result; if(aiCategory in kinds) draftKind=aiCategory; rememberDraft() }
+                val target=aiTargetId
+                if(target!=null) {
+                    val current=notes.firstOrNull{it.id==target}
+                    if(current!=null && current.text.trim()==aiSource) {
+                        notes=notes.map{if(it.id==target)it.copy(text=result) else it};persist()
+                        message="Текст записи обновлён. Категорию можно изменить вручную."
+                    } else message="Запись уже изменена или удалена. ИИ-текст не применён."
+                } else if(draft.trim()==aiSource) { draft=result; if(aiCategory in kinds) draftKind=aiCategory; rememberDraft() }
                 else message="Черновик уже изменён. ИИ-текст не заменён."
                 aiResult=null
             }){Text("Применить")}},dismissButton={TextButton(onClick={aiResult=null}){Text("Отмена")}})
@@ -556,8 +578,9 @@ private fun EditDialog(entry:Entry,onClose:()->Unit,onSave:(Entry)->Unit) {
     var text by remember(entry.id){mutableStateOf(entry.text)}
     var category by remember(entry.id){mutableStateOf(entry.kind)}
     var project by remember(entry.id){mutableStateOf(entry.project)}
-    var amount by remember(entry.id){mutableStateOf(entry.amount)}
-    var currency by remember(entry.id){mutableStateOf(entry.currency)}
+    val suggestion=remember(entry.id){suggestExpense(entry.text)}
+    var amount by remember(entry.id){mutableStateOf(entry.amount.ifBlank{suggestion.first})}
+    var currency by remember(entry.id){mutableStateOf(entry.currency.ifBlank{suggestion.second})}
     val valid=category!="Расходы" || ((amount.isBlank()&&currency.isBlank()) || (amount.replace(',','.').toBigDecimalOrNull()?.signum()==1 && currency.trim().matches(Regex("[a-zA-Z]{3}"))))
     AlertDialog(onDismissRequest=onClose,title={Text("Изменить запись")},text={
         Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)) {
@@ -567,7 +590,7 @@ private fun EditDialog(entry:Entry,onClose:()->Unit,onSave:(Entry)->Unit) {
             if(category=="Расходы") {
                 OutlinedTextField(value=amount,onValueChange={amount=it},label={Text("Сумма")},singleLine=true)
                 OutlinedTextField(value=currency,onValueChange={currency=it},label={Text("Валюта (RUB, EUR, USD)")},singleLine=true)
-                Text("Оставь оба поля пустыми, если данных недостаточно.",style=MaterialTheme.typography.bodySmall)
+                Text("Проверь предложенные сумму и валюту перед сохранением. Оставь оба поля пустыми, если данных недостаточно.",style=MaterialTheme.typography.bodySmall)
             }
         }
     },confirmButton={TextButton(enabled=valid&&text.isNotBlank(),onClick={onSave(entry.copy(text=text.trim(),kind=category,project=project.trim().ifBlank{"Личное"},amount=if(category=="Расходы")amount.replace(',','.').trim() else "",currency=if(category=="Расходы")currency.trim().uppercase(Locale.ROOT) else ""))}){Text("Сохранить")}},dismissButton={TextButton(onClick=onClose){Text("Отмена")}})
