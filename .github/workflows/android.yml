@@ -16,6 +16,12 @@ jobs:
           base64 -d source.zip.b64 > source.zip
           mkdir project
           unzip -q source.zip -d project
+      - name: Give the new app its own Android identity
+        working-directory: project
+        run: |
+          sed -i 's/com\.tt\.notebook/com.tt.ainottebook/g' app/build.gradle.kts
+          sed -i 's/android:name="\.MainActivity"/android:name="com.tt.notebook.MainActivity"/' app/src/main/AndroidManifest.xml
+          sed -i 's/TT Notebook/AI Nottebook/g' app/src/main/AndroidManifest.xml
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
