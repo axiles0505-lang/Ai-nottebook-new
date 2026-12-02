@@ -66,17 +66,18 @@ private data class Entry(
     val amount: String = "",
     val currency: String = "",
     val done: Boolean = false,
-    val audio: String = ""
+    val audio: String = "",
+    val expenseCategory: String = "Без категории"
 ) {
     fun json() = JSONObject().put("id",id).put("time",time).put("text",text)
         .put("kind",kind).put("project",project).put("amount",amount)
-        .put("currency",currency).put("done",done).put("audio",audio)
+        .put("currency",currency).put("done",done).put("audio",audio).put("expenseCategory",expenseCategory)
     companion object {
         fun read(j: JSONObject) = Entry(j.optString("id", UUID.randomUUID().toString()),
             j.optLong("time",System.currentTimeMillis()),j.optString("text"),
             j.optString("kind","Заметки").takeIf { it in kinds } ?: "Заметки",
             j.optString("project","Личное"),j.optString("amount"),j.optString("currency"),
-            j.optBoolean("done"),j.optString("audio").takeIf { it.matches(Regex("[a-zA-Z0-9._-]+")) && it.endsWith(".m4a") } ?: "")
+            j.optBoolean("done"),j.optString("audio").takeIf { it.matches(Regex("[a-zA-Z0-9._-]+")) && it.endsWith(".m4a") } ?: "", j.optString("expenseCategory","Без категории"))
     }
 }
 private fun encodeNotes(notes: List<Entry>) = JSONArray().apply { notes.forEach { put(it.json()) } }.toString()
@@ -131,6 +132,11 @@ class MainActivity : ComponentActivity() {
     private var recordingFile: File? = null
     private var player: MediaPlayer? = null
     private var backupUri by mutableStateOf("")
+    private var themeMode by mutableStateOf("Системная")
+    private var projectNames by mutableStateOf(listOf("Личное"))
+    private var expenseNames by mutableStateOf(listOf("Без категории","Материалы","Работы","Транспорт","Автомобиль","Прочее"))
+    private var aiCheck by mutableStateOf("")
+    private var checkingAi by mutableStateOf(false)
     private var aiUrl by mutableStateOf("")
     private var aiModel by mutableStateOf("")
     private var aiToken by mutableStateOf("")
@@ -160,12 +166,16 @@ class MainActivity : ComponentActivity() {
         draftKind = prefs.getString("draft_kind","Авто") ?: "Авто"
         project = prefs.getString("draft_project","Личное") ?: "Личное"
         backupUri = prefs.getString("backup_uri","") ?: ""
+        themeMode=prefs.getString("theme_mode","Системная") ?: "Системная"
+        projectNames=(prefs.getStringSet("projects",setOf("Личное")).orEmpty()+notes.map{it.project}+project+"Личное").distinct().sorted()
+        expenseNames=(prefs.getStringSet("expense_categories",expenseNames.toSet()).orEmpty()+notes.map{it.expenseCategory}+"Без категории").distinct().sorted()
         aiUrl = prefs.getString("ai_url","") ?: ""
         aiModel = prefs.getString("ai_model","") ?: ""
         setContent {
-            val dark = isSystemInDarkTheme()
-            MaterialTheme(colorScheme = if(dark) darkColorScheme(primary=Color(0xFFA8DCCB), secondary=Color(0xFFB7CCC3), primaryContainer=Color(0xFF203D35), onPrimaryContainer=Color(0xFFD8F4E9), background=Color(0xFF101A17), surface=Color(0xFF17231F), onSurface=Color(0xFFE1EDE7))
-            else lightColorScheme(primary=Color(0xFF006B55),secondary=Color(0xFF46655B),primaryContainer=Color(0xFFE5F3ED),onPrimaryContainer=Color(0xFF12392E),background=Color(0xFFF5F8F6),onBackground=Color(0xFF172B24),surface=Color(0xFFFFFFFF),onSurface=Color(0xFF172B24),surfaceVariant=Color(0xFFE8EFEB),onSurfaceVariant=Color(0xFF46574F))) {
+            val systemDark=isSystemInDarkTheme()
+            val dark=themeMode=="Тёмная" || (themeMode=="Системная" && systemDark)
+            MaterialTheme(colorScheme=if(dark) darkColorScheme(primary=Color(0xFFD5D9DE),onPrimary=Color(0xFF171B20),secondary=Color(0xFFBAC2CB),onSecondary=Color(0xFF20252B),primaryContainer=Color(0xFF262C33),onPrimaryContainer=Color(0xFFF0F2F4),secondaryContainer=Color(0xFF30363E),onSecondaryContainer=Color(0xFFE5E8EB),tertiary=Color(0xFFC9CED5),tertiaryContainer=Color(0xFF30363D),background=Color(0xFF101317),onBackground=Color(0xFFF0F2F4),surface=Color(0xFF181C21),onSurface=Color(0xFFF0F2F4),surfaceVariant=Color(0xFF30363D),onSurfaceVariant=Color(0xFFC4CBD2),surfaceTint=Color(0xFFADB5BF),outline=Color(0xFF858D98))
+            else lightColorScheme(primary=Color(0xFF29313A),onPrimary=Color.White,secondary=Color(0xFF505A65),onSecondary=Color.White,primaryContainer=Color(0xFFE6E9ED),onPrimaryContainer=Color(0xFF171B20),secondaryContainer=Color(0xFFE1E5EA),onSecondaryContainer=Color(0xFF20252B),tertiary=Color(0xFF535D69),tertiaryContainer=Color(0xFFE2E6EB),background=Color(0xFFF4F5F7),onBackground=Color(0xFF171B20),surface=Color.White,onSurface=Color(0xFF171B20),surfaceVariant=Color(0xFFE7EAEE),onSurfaceVariant=Color(0xFF505A65),surfaceTint=Color(0xFF525C66),outline=Color(0xFF8A929C))) {
                 var splash by rememberSaveable { mutableStateOf(savedInstanceState == null) }
                 LaunchedEffect(Unit) { if(splash) { delay(950); splash=false } }
                 if(splash) BrandSplash() else Screen()
@@ -183,6 +193,9 @@ class MainActivity : ComponentActivity() {
         }
     }
     private fun persist() {
+        projectNames=(projectNames+notes.map{it.project}).distinct().sorted()
+        expenseNames=(expenseNames+notes.map{it.expenseCategory}).distinct().sorted()
+        prefs.edit().putStringSet("projects",projectNames.toSet()).putStringSet("expense_categories",expenseNames.toSet()).apply()
         notes = notes.sortedByDescending { it.time }
         prefs.edit().putString("notes_v2",encodeNotes(notes)).apply()
         if(backupUri.isNotBlank()) writeBackup(Uri.parse(backupUri),false)
@@ -398,11 +411,11 @@ class MainActivity : ComponentActivity() {
                 }
                 val report=buildString {
                     append('\uFEFF')
-                    append("Дата;Проект;Назначение;Сумма;Валюта;Статус\r\n")
+                    append("Дата;Проект;Категория;Назначение;Сумма;Валюта;Статус\r\n")
                     rows.forEach { n ->
                         val confirmed=n.amount.toBigDecimalOrNull()?.signum()==1 && n.currency.isNotBlank()
                         append(listOf(SimpleDateFormat("dd.MM.yyyy",Locale.ROOT).format(Date(n.time)),
-                            n.project,n.text,if(confirmed)n.amount else "",if(confirmed)n.currency else "",
+                            n.project,n.expenseCategory,n.text,if(confirmed)n.amount else "",if(confirmed)n.currency else "",
                             if(confirmed)"Подтверждено" else "Требует проверки").joinToString(";"){csv(it)})
                         append("\r\n")
                     }
@@ -411,6 +424,36 @@ class MainActivity : ComponentActivity() {
                 stream.use { it.write(report.toByteArray(Charsets.UTF_8)) }
                 handler.post { message="Таблица расходов сохранена." }
             } catch(_:Exception) { handler.post { message="Не удалось сохранить таблицу расходов." } }
+        }
+    }
+
+    private fun testAi() {
+        if(checkingAi) return
+        val url=try { URL(aiUrl.trim()).also { require(it.protocol=="https" && it.host.isNotBlank() && it.userInfo==null) } } catch(_:Exception) { aiCheck="Нужен корректный HTTPS-адрес."; return }
+        if(aiModel.isBlank()) { aiCheck="Укажи модель."; return }
+        if(url.host.equals("api.openai.com",true) && aiToken.isBlank()) { aiCheck="Введи ключ API."; return }
+        val model=aiModel.trim(); val token=aiToken.trim()
+        checkingAi=true; aiCheck="Проверяю соединение…"
+        io.execute {
+            var c:HttpsURLConnection?=null
+            var result="Не удалось подключиться."
+            try {
+                c=url.openConnection() as HttpsURLConnection
+                c.instanceFollowRedirects=false; c.requestMethod="POST"
+                c.connectTimeout=15000; c.readTimeout=30000; c.doOutput=true
+                c.setRequestProperty("Content-Type","application/json")
+                if(token.isNotBlank()) c.setRequestProperty("Authorization","Bearer "+token)
+                val body=JSONObject().put("model",model).put("messages",JSONArray().put(JSONObject().put("role","user").put("content","Reply with OK.")))
+                c.outputStream.use{it.write(body.toString().toByteArray(Charsets.UTF_8))}
+                val code=c.responseCode
+                result=when(code) {
+                    in 200..299 -> { JSONObject(c.inputStream.bufferedReader().use{it.readText()}).getJSONArray("choices").getJSONObject(0).getJSONObject("message"); "Соединение подтверждено." }
+                    401,403 -> "Проверь API-ключ и доступ."
+                    429 -> "Лимит запросов или баланс API."
+                    else -> "Ошибка сервиса HTTP "+code
+                }
+            } catch(_:Exception) { result="Нет соединения или неверный ответ сервиса." }
+            finally { c?.disconnect(); handler.post { checkingAi=false; aiCheck=result } }
         }
     }
 
@@ -461,12 +504,17 @@ class MainActivity : ComponentActivity() {
         var showReport by remember { mutableStateOf(false) }
         var query by remember { mutableStateOf("") }
         var settings by remember { mutableStateOf(false) }
+        var manage by remember { mutableStateOf("") }
+        var expandedEntry by rememberSaveable { mutableStateOf(false) }
+        var advancedAi by remember { mutableStateOf(false) }
+        var projectFilter by remember { mutableStateOf("Все проекты") }
+        var expenseFilter by remember { mutableStateOf("Все категории") }
         var edit by remember { mutableStateOf<Entry?>(null) }
         var remove by remember { mutableStateOf<Entry?>(null) }
         var consent by remember { mutableStateOf(false) }
         var consentEntry by remember { mutableStateOf<Entry?>(null) }
         var pendingMode by remember { mutableStateOf("speech") }
-        fun openSection(section:String) { tab=section; query=""; showReport=false }
+        fun openSection(section:String) { tab=section; query=""; showReport=false; projectFilter="Все проекты"; expenseFilter="Все категории" }
         BackHandler(enabled=tab!="Главная" && mode=="idle") { openSection("Главная") }
         LaunchedEffect(reviewExpenseId) {
             val id=reviewExpenseId
@@ -503,8 +551,8 @@ class MainActivity : ComponentActivity() {
         val restore=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if(uri!=null) restoreBackup(uri) }
         LaunchedEffect(mode) { while(mode!="idle") { now=System.currentTimeMillis(); delay(500) } }
         val elapsed=((now-startedAt)/1000).coerceAtLeast(0)
-        val filtered=notes.filter { (tab=="Поиск" || it.kind==tab) && (query.isBlank() || (it.text+" "+it.project+" "+it.currency+" "+it.kind+" "+it.amount).contains(query,true)) }
-        Scaffold(topBar={ TopAppBar(title={ Column { Text("AI Nottebook"); Text(if(tab=="Главная") "Умный блокнот · 0.4" else tab,style=MaterialTheme.typography.labelSmall) } },
+        val filtered=notes.filter { (tab=="Поиск" || it.kind==tab) && (query.isBlank() || (it.text+" "+it.project+" "+it.currency+" "+it.kind+" "+it.amount+" "+it.expenseCategory).contains(query,true)) && (projectFilter=="Все проекты" || it.project==projectFilter) && (expenseFilter=="Все категории" || it.expenseCategory==expenseFilter) }
+        Scaffold(topBar={ TopAppBar(title={ Column { Text("AI Nottebook"); Text(if(tab=="Главная") "Умный блокнот · 0.5" else tab,style=MaterialTheme.typography.labelSmall) } },
             navigationIcon={ if(tab!="Главная") TextButton(onClick={openSection("Главная")}) { Text("‹") } },
             actions={
                 TextButton(onClick={ openSection("Поиск") },enabled=mode=="idle") { Text("Поиск") }
@@ -516,8 +564,8 @@ class MainActivity : ComponentActivity() {
                         if(mode=="idle") {
                             Button(onClick={
                                 if(tab in kinds && draft.isBlank()) { draftKind=tab; rememberDraft() }
-                                openSection("Главная"); start("speech")
-                            },modifier=Modifier.fillMaxWidth().height(54.dp)) { Text("●  Начать диктовку") }
+                                openSection("Главная"); expandedEntry=true; start("speech")
+                            },modifier=Modifier.fillMaxWidth().height(54.dp)) { Icon(painterResource(R.drawable.tt_mic),contentDescription=null,modifier=Modifier.size(24.dp)); Spacer(Modifier.width(10.dp)); Text("Начать диктовку") }
                         } else {
                             Button(onClick={if(mode=="audio") finishAudio() else finishSpeech()},
                                 enabled=mode!="finishing",modifier=Modifier.fillMaxWidth().height(54.dp),
@@ -543,12 +591,17 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 item {
-                    Card(colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.primaryContainer),shape=RoundedCornerShape(24.dp)) {
+                    if(!expandedEntry && mode=="idle" && draft.isBlank()) {
+                        OutlinedButton(onClick={expandedEntry=true},modifier=Modifier.fillMaxWidth()) { Text("+ Новая запись вручную") }
+                        TextButton(onClick={expandedEntry=true; start("audio")},modifier=Modifier.fillMaxWidth()) { Text("Записать аудио офлайн") }
+                        Text(message,style=MaterialTheme.typography.bodySmall)
+                    } else Card(colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.primaryContainer),shape=RoundedCornerShape(24.dp)) {
                         Column(Modifier.fillMaxWidth().padding(16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
                             Text(if(mode=="idle") "Новая запись" else if(mode=="audio") "● Аудиозапись" else "● Диктовка",style=MaterialTheme.typography.titleLarge)
                             if(mode!="idle") Text(String.format(Locale.ROOT,"%02d:%02d",elapsed/60,elapsed%60),style=MaterialTheme.typography.headlineMedium)
                             OutlinedTextField(value=if(mode=="idle") draft else listOf(draft,partial).filter { it.isNotBlank() }.joinToString(" "),onValueChange={ draft=it; rememberDraft() },readOnly=mode!="idle",label={Text(if(mode=="speech" || mode=="finishing") "Распознанный текст" else "Текст заметки")},placeholder={Text("Задача, расход, идея…")},minLines=2,modifier=Modifier.fillMaxWidth())
-                            OutlinedTextField(value=project,onValueChange={project=it;rememberDraft()},label={Text("Проект")},singleLine=true,modifier=Modifier.fillMaxWidth(),enabled=mode=="idle")
+                            NamePicker("Проект",project,(projectNames+project).distinct(),mode=="idle") { project=it; rememberDraft() }
+                            if(mode=="idle") TextButton(onClick={manage="Проекты"}) { Text("Управление проектами") }
                             CategoryPicker(draftKind,true,mode=="idle") { draftKind=it; rememberDraft() }
                             if(mode=="idle") {
                                 OutlinedButton(onClick={start("audio")},modifier=Modifier.fillMaxWidth()) { Text("Записать аудио офлайн") }
@@ -556,7 +609,8 @@ class MainActivity : ComponentActivity() {
                                     OutlinedButton(onClick={ draft=localFormat(draft); if(draftKind=="Авто") draftKind=classify(draft); rememberDraft() },enabled=draft.isNotBlank(),modifier=Modifier.weight(1f)) { Text("Упорядочить") }
                                     OutlinedButton(onClick={consentEntry=null;consent=true},enabled=draft.isNotBlank()&&!aiBusy,modifier=Modifier.weight(1f)) { Text(if(aiBusy) "Обработка…" else "ИИ") }
                                 }
-                                Button(onClick={saveDraft()},enabled=draft.isNotBlank(),modifier=Modifier.fillMaxWidth()) { Text("Сохранить") }
+                                Button(onClick={saveDraft();expandedEntry=false},enabled=draft.isNotBlank(),modifier=Modifier.fillMaxWidth()) { Text("Сохранить") }
+                                if(draft.isBlank()) TextButton(onClick={expandedEntry=false}) { Text("Свернуть") }
                             }
                             Text(message,style=MaterialTheme.typography.bodySmall)
                         }
@@ -567,11 +621,14 @@ class MainActivity : ComponentActivity() {
                     Text(tab,style=MaterialTheme.typography.headlineSmall)
                     Button(onClick={
                         if(draft.isNotBlank()) message="Сначала заверши текущий черновик."
-                        else { draftKind=tab; rememberDraft(); message="Новая запись · "+tab }
+                        else { draftKind=if(tab in kinds)tab else "Авто"; rememberDraft(); message="Новая запись · "+tab; expandedEntry=true }
                         openSection("Главная")
                     },modifier=Modifier.fillMaxWidth()) { Text("+ Новая запись") }
                     OutlinedTextField(value=query,onValueChange={query=it},label={Text("Поиск по тексту и проекту")},singleLine=true,modifier=Modifier.fillMaxWidth())
+                    NamePicker("Проект",projectFilter,listOf("Все проекты")+projectNames,true) { projectFilter=it }
                     if(tab=="Расходы") {
+                        NamePicker("Категория",expenseFilter,listOf("Все категории")+expenseNames,true) { expenseFilter=it }
+                        TextButton(onClick={manage="Категории расходов"}) { Text("Управление категориями") }
                         OutlinedButton(onClick={showReport=!showReport},modifier=Modifier.fillMaxWidth()) { Text(if(showReport) "К списку записей" else "Таблица расходов") }
                         OutlinedButton(onClick={exportRows=filtered.toList();csvExport.launch("AI-Nottebook-expenses.csv")},enabled=filtered.isNotEmpty(),modifier=Modifier.fillMaxWidth()) { Text("Экспорт CSV для Excel") }
                         Text("Суммы подтверждаются при редактировании. Валюты не складываются между собой.",style=MaterialTheme.typography.bodySmall)
@@ -592,6 +649,12 @@ class MainActivity : ComponentActivity() {
                             }
                             HorizontalDivider()
                         }
+                        Text("Итого по категориям",style=MaterialTheme.typography.titleLarge)
+                        confirmed.groupBy { it.expenseCategory to it.currency }.entries.sortedWith(compareBy({it.key.first},{it.key.second})).forEach { (key,rows) ->
+                            val sum=rows.mapNotNull{it.amount.toBigDecimalOrNull()}.fold(java.math.BigDecimal.ZERO){a,b->a+b}.stripTrailingZeros().toPlainString()
+                            Row(Modifier.fillMaxWidth().padding(vertical=6.dp)) { Text(key.first,Modifier.weight(1f)); Text(sum+" "+key.second) }
+                            HorizontalDivider()
+                        }
                         Text("Требуют проверки: "+(filtered.size-confirmed.size),style=MaterialTheme.typography.bodySmall)
                         Spacer(Modifier.height(12.dp))
                         Text("Детализация",style=MaterialTheme.typography.titleLarge)
@@ -606,7 +669,7 @@ class MainActivity : ComponentActivity() {
                         Row(Modifier.fillMaxWidth().padding(vertical=6.dp),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                             Column(Modifier.weight(1.1f)) {
                                 Text(SimpleDateFormat("dd.MM.yy",Locale.getDefault()).format(Date(n.time)),style=MaterialTheme.typography.labelSmall)
-                                Text(n.project,style=MaterialTheme.typography.bodySmall)
+                                Text(n.project+" · "+n.expenseCategory,style=MaterialTheme.typography.bodySmall)
                             }
                             Text(n.text,Modifier.weight(1.5f),style=MaterialTheme.typography.bodySmall)
                             Column(Modifier.weight(0.9f)) {
@@ -624,7 +687,7 @@ class MainActivity : ComponentActivity() {
                             Text(n.kind+" · "+n.project,style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.primary)
                             Text(n.text,style=MaterialTheme.typography.bodyLarge)
                             Text(SimpleDateFormat("dd.MM.yyyy HH:mm",Locale.getDefault()).format(Date(n.time)),style=MaterialTheme.typography.labelSmall)
-                            if(n.kind=="Расходы") Text(if(n.amount.isNotBlank()&&n.currency.isNotBlank()) n.amount+" "+n.currency else "Сумма и валюта требуют проверки")
+                            if(n.kind=="Расходы") { Text(n.expenseCategory,style=MaterialTheme.typography.labelMedium); Text(if(n.amount.isNotBlank()&&n.currency.isNotBlank()) n.amount+" "+n.currency else "Сумма и валюта требуют проверки") }
                             if(n.kind=="Задачи") Row(verticalAlignment=Alignment.CenterVertically) {
                                 Checkbox(checked=n.done,onCheckedChange={v->notes=notes.map{if(it.id==n.id) it.copy(done=v) else it};persist()})
                                 Text(if(n.done) "Выполнено" else "В работе")
@@ -647,6 +710,11 @@ class MainActivity : ComponentActivity() {
         }
         if(settings) AlertDialog(onDismissRequest={settings=false},title={Text("Настройки")},text={
             Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(9.dp)) {
+                Text("Оформление",style=MaterialTheme.typography.titleMedium)
+                NamePicker("Тема",themeMode,listOf("Системная","Светлая","Тёмная"),true) { themeMode=it; prefs.edit().putString("theme_mode",it).apply() }
+                OutlinedButton(onClick={settings=false;manage="Проекты"},modifier=Modifier.fillMaxWidth()) { Text("Проекты") }
+                OutlinedButton(onClick={settings=false;manage="Категории расходов"},modifier=Modifier.fillMaxWidth()) { Text("Категории расходов") }
+                HorizontalDivider()
                 Text("Хранение",style=MaterialTheme.typography.titleMedium)
                 Text("Заметки и аудио хранятся на телефоне. Копии можно сохранять в файлы или выбранное облако.")
                 OutlinedButton(onClick={backup.launch("AI-Nottebook-backup.zip")},modifier=Modifier.fillMaxWidth()){Text("Экспорт резервной копии")}
@@ -656,14 +724,35 @@ class MainActivity : ComponentActivity() {
                 if(backupUri.isNotBlank()) TextButton(onClick={backupUri="";prefs.edit().remove("backup_uri").apply()}){Text("Отключить автокопирование")}
                 HorizontalDivider()
                 Text("Онлайн ИИ",style=MaterialTheme.typography.titleMedium)
-                Text(if(aiUrl.isBlank() || aiModel.isBlank()) "ИИ не настроен" else "Параметры ИИ заполнены (соединение ещё не проверено)",color=MaterialTheme.colorScheme.primary)
-                Text("Совместимый с Chat Completions HTTPS-сервис. Текст отправляется только по твоему подтверждению. Ключ не сохраняется.")
-                OutlinedTextField(value=aiUrl,onValueChange={aiUrl=it},label={Text("Полный HTTPS-адрес API")},singleLine=true)
-                OutlinedTextField(value=aiModel,onValueChange={aiModel=it},label={Text("Название модели")},singleLine=true)
-                OutlinedTextField(value=aiToken,onValueChange={aiToken=it},label={Text("Ключ (необязательно)")},singleLine=true,visualTransformation=androidx.compose.ui.text.input.PasswordVisualTransformation())
+                Text("Выбери провайдера. Для личного тестирования нужен отдельный API-ключ; подписка ChatGPT не включает API. Ключ хранится только до закрытия приложения.",style=MaterialTheme.typography.bodySmall)
+                OutlinedButton(onClick={aiUrl="https://api.openai.com/v1/chat/completions";aiModel="gpt-4.1-mini";aiToken="";aiCheck="";advancedAi=false},modifier=Modifier.fillMaxWidth(),enabled=!checkingAi) { Text("Настроить OpenAI") }
+                TextButton(onClick={advancedAi=!advancedAi},enabled=!checkingAi) { Text(if(advancedAi)"Скрыть дополнительные настройки" else "Другой сервис / модель") }
+                if(advancedAi || (aiUrl.isNotBlank() && aiUrl!="https://api.openai.com/v1/chat/completions")) {
+                    OutlinedTextField(value=aiUrl,onValueChange={aiUrl=it;aiCheck="";aiToken=""},label={Text("HTTPS-адрес API")},singleLine=true,enabled=!checkingAi)
+                    OutlinedTextField(value=aiModel,onValueChange={aiModel=it;aiCheck=""},label={Text("Название модели")},singleLine=true,enabled=!checkingAi)
+                }
+                if(aiUrl.isNotBlank()) Text("Модель: "+aiModel,style=MaterialTheme.typography.bodySmall)
+                OutlinedTextField(value=aiToken,onValueChange={aiToken=it;aiCheck=""},label={Text("API-ключ")},singleLine=true,enabled=!checkingAi,visualTransformation=androidx.compose.ui.text.input.PasswordVisualTransformation())
+                OutlinedButton(onClick={testAi()},enabled=!checkingAi&&aiUrl.isNotBlank()&&aiModel.isNotBlank(),modifier=Modifier.fillMaxWidth()) { Text(if(checkingAi)"Проверяю…" else "Проверить подключение") }
+                Text(aiCheck.ifBlank{"Подключение не проверено"},style=MaterialTheme.typography.bodySmall)
+                Text("Проверка отправляет только тестовое сообщение; личные записи отправляются исключительно после подтверждения.",style=MaterialTheme.typography.bodySmall)
                 Text("Распознавание Android может использовать интернет. Для полностью локальной записи выбирай «Аудио офлайн».",style=MaterialTheme.typography.bodySmall)
             }
         },confirmButton={TextButton(onClick={prefs.edit().putString("ai_url",aiUrl.trim()).putString("ai_model",aiModel.trim()).apply();aiUrl=aiUrl.trim();aiModel=aiModel.trim();settings=false}){Text("Готово")}})
+        if(manage.isNotBlank()) {
+            val projects=manage=="Проекты"
+            val reserved=if(projects)"Личное" else "Без категории"
+            ManageNames(manage,if(projects)projectNames else expenseNames,reserved,onClose={manage=""},onChange={old,new ->
+                if(projects) {
+                    projectNames=(projectNames.filter{it!=old}+listOfNotNull(new)).distinct().sorted()
+                    if(old!=null) { notes=notes.map{if(it.project==old)it.copy(project=new?:reserved) else it};if(project==old){project=new?:reserved;rememberDraft()};if(projectFilter==old)projectFilter="Все проекты" }
+                } else {
+                    expenseNames=(expenseNames.filter{it!=old}+listOfNotNull(new)).distinct().sorted()
+                    if(old!=null) { notes=notes.map{if(it.expenseCategory==old)it.copy(expenseCategory=new?:reserved) else it};if(expenseFilter==old)expenseFilter="Все категории" }
+                }
+                persist()
+            })
+        }
         if(consent) AlertDialog(onDismissRequest={consent=false},title={Text("Обработать текст ИИ?")},text={Text("Черновик будет отправлен на настроенный HTTPS-сервис. Аудио не отправляется. Результат нужно проверить перед сохранением.")},confirmButton={TextButton(onClick={consent=false;processAi(consentEntry);consentEntry=null}){Text("Отправить")}},dismissButton={TextButton(onClick={consent=false}){Text("Отмена")}})
         aiResult?.let { result ->
             AlertDialog(onDismissRequest={aiResult=null},title={Text("Предложение ИИ")},text={
@@ -696,7 +785,7 @@ class MainActivity : ComponentActivity() {
             }){Text("Применить")}},dismissButton={TextButton(onClick={aiResult=null}){Text("Отмена")}})
         }
         edit?.let { original ->
-            EditDialog(original,onClose={edit=null},onSave={updated->notes=notes.map{if(it.id==updated.id)updated else it};persist();edit=null})
+            EditDialog(original,projectNames,expenseNames,onClose={edit=null},onSave={updated->notes=notes.map{if(it.id==updated.id)updated else it};persist();edit=null})
         }
         remove?.let { n ->
             AlertDialog(onDismissRequest={remove=null},title={Text("Удалить запись?")},text={Text("Запись исчезнет из блокнота. Ранее сделанные резервные копии не изменятся, кроме файла автокопирования.")},confirmButton={TextButton(onClick={notes=notes.filter{it.id!=n.id};persist();remove=null}){Text("Удалить")}},dismissButton={TextButton(onClick={remove=null}){Text("Отмена")}})
@@ -705,10 +794,53 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
+private fun NamePicker(label:String,value:String,values:List<String>,enabled:Boolean,onPick:(String)->Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        OutlinedButton(onClick={open=true},enabled=enabled,modifier=Modifier.fillMaxWidth()) { Text(label+": "+value+"  ▾",maxLines=1) }
+        DropdownMenu(expanded=open,onDismissRequest={open=false}) {
+            values.distinct().forEach { v -> DropdownMenuItem(text={Text(v)},onClick={onPick(v);open=false}) }
+        }
+    }
+}
+
+@Composable
+private fun ManageNames(title:String,values:List<String>,reserved:String,onClose:()->Unit,onChange:(String?,String?)->Unit) {
+    var input by remember(title){mutableStateOf("")}
+    var selected by remember(title){mutableStateOf<String?>(null)}
+    var confirmRemove by remember(title){mutableStateOf<String?>(null)}
+    val clean=input.trim()
+    val valid=clean.isNotBlank() && clean.length<=80 && clean !in listOf("Все проекты","Все категории") && values.none{it.equals(clean,true)}
+    AlertDialog(onDismissRequest=onClose,title={Text(title)},text={
+        Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(value=input,onValueChange={input=it},label={Text(if(selected==null)"Новое название" else "Переименовать")},singleLine=true)
+            Row {
+                Button(onClick={onChange(selected,clean);selected=null;input=""},enabled=valid){Text(if(selected==null)"Добавить" else "Сохранить")}
+                if(selected!=null) TextButton(onClick={selected=null;input=""}){Text("Отмена")}
+            }
+            values.forEach { v ->
+                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                    Text(v,Modifier.weight(1f))
+                    if(v!=reserved) {
+                        TextButton(onClick={selected=v;input=v}){Text("Правка")}
+                        TextButton(onClick={confirmRemove=v}){Text("Убрать")}
+                    }
+                }
+                HorizontalDivider()
+            }
+        }
+    },confirmButton={TextButton(onClick=onClose){Text("Готово")}})
+    confirmRemove?.let { v ->
+        AlertDialog(onDismissRequest={confirmRemove=null},title={Text("Убрать «"+v+"»?")},text={Text("Записи не удаляются, они будут перенесены в «"+reserved+"».")},confirmButton={TextButton(onClick={onChange(v,null);confirmRemove=null;selected=null;input=""}){Text("Убрать")}},dismissButton={TextButton(onClick={confirmRemove=null}){Text("Отмена")}})
+    }
+}
+
+@Composable
 private fun BrandSplash() {
     Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF080B0F),Color(0xFF1D242C),Color(0xFF080B0F)))),contentAlignment=Alignment.Center) {
+        Image(painterResource(R.drawable.tt_waves),contentDescription=null,modifier=Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(170.dp),contentScale=androidx.compose.ui.layout.ContentScale.FillBounds)
         Column(horizontalAlignment=Alignment.CenterHorizontally,modifier=Modifier.padding(24.dp)) {
-            Image(painter=painterResource(R.drawable.tt_launcher),contentDescription="TT",modifier=Modifier.size(208.dp))
+            Image(painter=painterResource(R.drawable.tt_mark),contentDescription="TT",modifier=Modifier.size(264.dp))
             Spacer(Modifier.height(20.dp))
             Text("AI Nottebook",color=Color(0xFFE6E8EB),fontSize=34.sp,fontWeight=FontWeight.SemiBold,textAlign=TextAlign.Center)
             Spacer(Modifier.height(16.dp))
@@ -743,10 +875,11 @@ private fun CategoryPicker(value:String,auto:Boolean,enabled:Boolean,onPick:(Str
     }
 }
 @Composable
-private fun EditDialog(entry:Entry,onClose:()->Unit,onSave:(Entry)->Unit) {
+private fun EditDialog(entry:Entry,projects:List<String>,expenseCategories:List<String>,onClose:()->Unit,onSave:(Entry)->Unit) {
     var text by remember(entry.id){mutableStateOf(entry.text)}
     var category by remember(entry.id){mutableStateOf(entry.kind)}
     var project by remember(entry.id){mutableStateOf(entry.project)}
+    var expenseCategory by remember(entry.id){mutableStateOf(entry.expenseCategory)}
     val suggestion=remember(entry.id){suggestExpense(entry.text)}
     var amount by remember(entry.id){mutableStateOf(entry.amount.ifBlank{suggestion.first})}
     var currency by remember(entry.id){mutableStateOf(entry.currency.ifBlank{suggestion.second})}
@@ -755,12 +888,13 @@ private fun EditDialog(entry:Entry,onClose:()->Unit,onSave:(Entry)->Unit) {
         Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)) {
             OutlinedTextField(value=text,onValueChange={text=it},label={Text("Текст")},minLines=3)
             CategoryPicker(category,false,true){category=it}
-            OutlinedTextField(value=project,onValueChange={project=it},label={Text("Проект")})
+            NamePicker("Проект",project,(projects+project).distinct(),true){project=it}
             if(category=="Расходы") {
+                NamePicker("Категория",expenseCategory,(expenseCategories+expenseCategory).distinct(),true){expenseCategory=it}
                 OutlinedTextField(value=amount,onValueChange={amount=it},label={Text("Сумма")},singleLine=true)
                 OutlinedTextField(value=currency,onValueChange={currency=it},label={Text("Валюта (RUB, EUR, USD)")},singleLine=true)
                 Text("Проверь предложенные сумму и валюту перед сохранением. Оставь оба поля пустыми, если данных недостаточно.",style=MaterialTheme.typography.bodySmall)
             }
         }
-    },confirmButton={TextButton(enabled=valid&&text.isNotBlank(),onClick={onSave(entry.copy(text=text.trim(),kind=category,project=project.trim().ifBlank{"Личное"},amount=if(category=="Расходы")amount.replace(',','.').trim() else "",currency=if(category=="Расходы")currency.trim().uppercase(Locale.ROOT) else ""))}){Text("Сохранить")}},dismissButton={TextButton(onClick=onClose){Text("Отмена")}})
+    },confirmButton={TextButton(enabled=valid&&text.isNotBlank(),onClick={onSave(entry.copy(text=text.trim(),kind=category,project=project.trim().ifBlank{"Личное"},amount=if(category=="Расходы")amount.replace(',','.').trim() else "",currency=if(category=="Расходы")currency.trim().uppercase(Locale.ROOT) else "",expenseCategory=if(category=="Расходы")expenseCategory else "Без категории"))}){Text("Сохранить")}},dismissButton={TextButton(onClick=onClose){Text("Отмена")}})
 }
