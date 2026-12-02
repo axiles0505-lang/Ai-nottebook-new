@@ -40,6 +40,107 @@ class GarminHealthActivity : ComponentActivity() {
     private lateinit var settings: LinearLayout
     private lateinit var insightText: TextView
     private lateinit var share: Button
+    private lateinit var aiAsk: Button
+    private lateinit var aiQuestion: EditText
+    private lateinit var aiAnswer: TextView
+    private lateinit var aiStatus: TextView
+    private lateinit var aiSource: Spinner
+    private lateinit var aiPeriod: Spinner
+    private var aiBusy=false
+    private var aiSessionToken=""
+    private fun aiEndpoint()=localSettings.getString("ai_endpoint","").orEmpty().trim()
+    private fun updateAiStatus() {
+        if(!::aiStatus.isInitialized)return
+        aiStatus.text=if(aiEndpoint().isBlank()) "Сервер ИИ не настроен"
+            else if(aiSessionToken.isBlank()) "Укажи токен доступа к серверу в настройках"
+            else "Сервер настроен · соединение ещё не проверено"
+        aiAsk.isEnabled=!aiBusy
+    }
+    private fun configureAi() {
+        val fields=column().apply{setPadding(dp(18),0,dp(18),0)}
+        val url=EditText(this).apply{hint="https://сервер/analyze";setSingleLine(true);setText(aiEndpoint());inputType=android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI}
+        val token=EditText(this).apply{hint="Токен доступа к серверу (не ключ OpenAI)";setSingleLine(true);inputType=android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD;setText(aiSessionToken);isSaveEnabled=false}
+        fields.addView(url);fields.addView(token)
+        fields.addView(TextView(this).apply{text="Токен хранится только до закрытия приложения. Ключ OpenAI должен храниться на твоём сервере. Используй только доверенный HTTPS-адрес."})
+        val dialog=android.app.AlertDialog.Builder(this).setTitle("Подключение ИИ").setView(fields)
+            .setNegativeButton("Отмена",null).setNeutralButton("Отключить"){_,_->localSettings.edit().remove("ai_endpoint").apply();aiSessionToken="";updateAiStatus()}
+            .setPositiveButton("Сохранить",null).create()
+        dialog.setOnShowListener{
+            dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val value=url.text.toString().trim()
+                val uri=runCatching{java.net.URI(value)}.getOrNull()
+                if(uri==null || uri.scheme!="https" || uri.host.isNullOrBlank() || uri.userInfo!=null || uri.fragment!=null || uri.rawQuery!=null){
+                    url.error="Укажи полный HTTPS-адрес без логина, параметров и фрагмента";return@setOnClickListener
+                }
+                localSettings.edit().putString("ai_endpoint",value).apply()
+                aiSessionToken=token.text.toString().trim()
+                updateAiStatus();dialog.dismiss()
+            }
+        }
+        dialog.show()
+    }
+    private fun aiReport():String {
+        val count=listOf(7,14,28)[aiPeriod.selectedItemPosition.coerceIn(0,2)]
+        val chosen=when(aiSource.selectedItemPosition){1->listOf(Provider.GARMIN);2->listOf(Provider.WHOOP);else->Provider.values().toList()}
+        return chosen.mapNotNull{p->
+            val result=sourceResults[p] ?: return@mapNotNull null
+            val rows=result.days.take(count)
+            if(rows.none(::hasData)) return@mapNotNull null
+            fun n(x:Long?)=x?.toString()?:"нет данных"
+            p.title+" | "+rows.last().date+" — "+rows.first().date+"\n"+
+                "Дата; шаги; средний пульс уд/мин; пульс покоя уд/мин; сон по фазам мин; длительность сессии мин; глубокий мин; лёгкий мин; REM мин; SpO2 %; HRV RMSSD мс\n"+
+                rows.reversed().joinToString("\n"){d-> listOf(d.date.toString(),n(d.steps),n(d.pulse),n(d.resting),n(d.night?.asleep),n(d.night?.duration),n(d.night?.deep),n(d.night?.light),n(d.night?.rem),n(d.oxygen),n(d.hrv)).joinToString("; ")}+
+                if(result.errors.isEmpty()) "" else "\nОшибки чтения: "+result.errors.joinToString()
+        }.joinToString("\n\n")
+    }
+    private fun askAi() {
+        if(aiBusy)return
+        val endpoint=aiEndpoint()
+        val token=aiSessionToken
+        if(endpoint.isBlank()||token.isBlank()){configureAi();return}
+        if(!refresh.isEnabled){aiAnswer.text="Сначала заверши чтение данных.";return}
+        val question=aiQuestion.text.toString().trim().ifBlank{"Проанализируй динамику сна, активности, пульса и восстановления. Сравни источники при наличии совпадающих дат. Что стоит улучшить?"}
+        val data=aiReport()
+        if(data.isBlank()){aiAnswer.text="Нет доступных записей для анализа выбранных источников.";return}
+        val preview=ScrollView(this).apply{addView(TextView(this@GarminHealthActivity).apply{
+            setPadding(dp(20),dp(10),dp(20),dp(10));textSize=13f;textIsSelectable=true
+            text="Адрес: "+endpoint+"\n\nВопрос: "+question+"\n\nДанные здоровья:\n"+data+
+                "\n\nДанные передаются выбранному серверу и OpenAI API. Возможны расходы API. Анализ не заменяет врача."
+        })}
+        android.app.AlertDialog.Builder(this).setTitle("Подтвердить передачу данных").setView(preview)
+            .setNegativeButton("Отмена",null).setPositiveButton("Отправить"){_,_->sendAi(endpoint,token,question,data)}.show()
+    }
+    private fun sendAi(endpoint:String,token:String,question:String,data:String) {
+        if(aiBusy)return
+        aiBusy=true;aiAsk.isEnabled=false;aiAnswer.text="Запрос отправляется…"
+        scope.launch {
+            try{
+                val result=withContext(Dispatchers.IO){
+                    val conn=(java.net.URL(endpoint).openConnection() as javax.net.ssl.HttpsURLConnection)
+                    try {
+                        conn.instanceFollowRedirects=false
+                        conn.requestMethod="POST";conn.connectTimeout=15000;conn.readTimeout=90000
+                        conn.doOutput=true;conn.setRequestProperty("Content-Type","application/json; charset=utf-8")
+                        conn.setRequestProperty("Authorization","Bearer "+token)
+                        val body=org.json.JSONObject().put("question",question).put("report",data).toString()
+                        conn.outputStream.use{it.write(body.toByteArray(Charsets.UTF_8))}
+                        val status=conn.responseCode
+                        if(status !in 200..299) throw IllegalStateException(when(status){
+                            401,403->"Доступ запрещён: проверь токен сервера."
+                            429->"Лимит запросов или оплаты. Проверь сервер."
+                            else->"Ошибка сервера HTTP "+status
+                        })
+                        val raw=conn.inputStream.bufferedReader(Charsets.UTF_8).use{it.readText()}
+                        org.json.JSONObject(raw).optString("answer").takeIf{it.isNotBlank()} ?: throw IllegalStateException("Сервер вернул пустой ответ.")
+                    }finally{conn.disconnect()}
+                }
+                aiAnswer.text=result
+                aiStatus.text="Ответ ИИ получен · данные отправлены по подтверждению"
+            }catch(e:CancellationException){throw e}
+             catch(e:Exception){aiAnswer.text=if(e is IllegalStateException)e.message.orEmpty() else "Не удалось связаться с сервером. Проверь адрес, интернет и настройки.";aiStatus.text="Запрос не завершён"}
+            finally{aiBusy=false;aiAsk.isEnabled=true}
+        }
+    }
     private lateinit var scroll: ScrollView
     private lateinit var modelTitle: TextView
     private lateinit var modelStatus: TextView
@@ -346,7 +447,41 @@ class GarminHealthActivity : ComponentActivity() {
         trends.addView(ranges)
         comparison=column(); trends.addView(comparison)
         charts = column(); trends.addView(charts)
-        insights.addView(label("Отчёт для ИИ",24f,ink,true))
+        insights.addView(label("AI анализ",24f,ink,true))
+        val aiCard=card()
+        aiStatus=label("Сервер ИИ не настроен",13f,muted)
+        aiCard.addView(aiStatus)
+        aiCard.addView(label("Источники",14f,ink,true))
+        aiSource=Spinner(this,Spinner.MODE_DROPDOWN).apply{
+            adapter=ArrayAdapter(this@GarminHealthActivity,android.R.layout.simple_spinner_dropdown_item,listOf("Garmin + WHOOP","Garmin","WHOOP"))
+            backgroundTintList=android.content.res.ColorStateList.valueOf(teal)
+        }
+        aiCard.addView(aiSource)
+        aiCard.addView(label("Период",14f,ink,true))
+        aiPeriod=Spinner(this,Spinner.MODE_DROPDOWN).apply{
+            adapter=ArrayAdapter(this@GarminHealthActivity,android.R.layout.simple_spinner_dropdown_item,listOf("7 дней","14 дней","28 дней"))
+            backgroundTintList=android.content.res.ColorStateList.valueOf(teal)
+        }
+        aiCard.addView(aiPeriod)
+        aiQuestion=EditText(this).apply{
+            hint="Задай вопрос о сне, нагрузке или восстановлении"
+            setTextColor(ink);setHintTextColor(muted);minLines=2;maxLines=5
+            filters=arrayOf(android.text.InputFilter.LengthFilter(1500));isSaveEnabled=false
+            inputType=android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
+        }
+        aiCard.addView(aiQuestion)
+        aiAsk=action("Получить AI анализ",true){askAi()}
+        aiCard.addView(aiAsk)
+        aiCard.addView(action("Настроить подключение",false){configureAi()})
+        insights.addView(aiCard)
+        val answerCard=card()
+        answerCard.addView(label("Ответ ИИ",19f,teal,true))
+        aiAnswer=label("Задай вопрос и подтверди передачу данных.",15f,ink).apply{setTextIsSelectable(true)}
+        answerCard.addView(aiAnswer)
+        answerCard.addView(label("Не медицинский диагноз. Ответ может содержать ошибки.",12f,muted))
+        insights.addView(answerCard)
+        updateAiStatus()
+        insights.addView(label("Локальная сводка",20f,ink,true))
         insightText = label("Сначала загрузи данные.",15f,muted).apply { setTextIsSelectable(true) }
         insights.addView(insightText)
         share = action("Поделиться отчётом",true) {
@@ -374,6 +509,7 @@ class GarminHealthActivity : ComponentActivity() {
             else report.text = "Health Connect недоступен."
         })
         settings.addView(action("Обновить данные",false) { navigate(0); load() })
+        settings.addView(action("Настроить сервер ИИ",false){configureAi()})
         settings.addView(action("Конфиденциальность",false) { startActivity(Intent(this,HealthPrivacyActivity::class.java)) })
         settings.addView(label("Garmin: в Garmin Connect включи Health Connect. WHOOP: в WHOOP открой настройки интеграций и включи Health Connect. Разреши запись данных обоим приложениям. AI Health читает их раздельно. Источник записи не подтверждает прямое подключение к браслету.",14f,muted))
         settings.addView(label("WHOOP Recovery и Strain, Garmin Body Battery и стресс пока недоступны. HRV и SpO₂ — только при наличии записей. Нет автоматической передачи отчётов в ИИ.",14f,muted))
@@ -541,7 +677,7 @@ class HealthPrivacyActivity : ComponentActivity() {
         val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32,32,32,32) }
         layout.addView(TextView(this).apply {
             textSize = 17f
-            text = "AI Health читает шаги, пульс, пульс покоя, сон, SpO₂ и HRV из Health Connect для отображения локального отчёта. Модуль не сохраняет эти сведения и не отправляет их автоматически. При выборе «Поделиться отчётом» данные передаются выбранному приложению только после подтверждения. Записи в Health Connect не создаются. Разрешения можно отозвать в системных настройках Health Connect."
+            text = "AI Health читает шаги, пульс, пульс покоя, сон, SpO₂ и HRV из Health Connect для отображения локального отчёта. Модуль не сохраняет эти сведения и не отправляет их автоматически. При выборе «Поделиться отчётом» данные передаются выбранному приложению только после подтверждения. При запросе AI анализа данные выбранного периода и источников и вопрос отправляются на настроенный HTTPS-сервер, который передаёт их OpenAI API. Перед отправкой показывается точный текст отчёта. Ответы и токен доступа не сохраняются приложением; условия обработки сервером и OpenAI действуют отдельно. Записи в Health Connect не создаются. Разрешения можно отозвать в системных настройках Health Connect."
         })
         layout.addView(Button(this).apply { text = "Закрыть"; setOnClickListener { finish() } })
         setContentView(layout)
