@@ -201,6 +201,8 @@ class MainActivity : ComponentActivity() {
     private var recordingFile: File? = null
     private var player: MediaPlayer? = null
     private var backupUri by mutableStateOf("")
+    private var lastLocalBackup by mutableStateOf(0L)
+    private var lastExternalBackup by mutableStateOf(0L)
     private var themeMode by mutableStateOf("Системная")
     private var languageName by mutableStateOf("Русский")
     private var replacements by mutableStateOf<Map<String,String>>(emptyMap())
@@ -244,6 +246,8 @@ class MainActivity : ComponentActivity() {
         draftKind = prefs.getString("draft_kind","Авто") ?: "Авто"
         project = prefs.getString("draft_project","Личное") ?: "Личное"
         backupUri = prefs.getString("backup_uri","") ?: ""
+        lastLocalBackup=prefs.getLong("last_local_backup",0L)
+        lastExternalBackup=prefs.getLong("last_external_backup",0L)
         themeMode=prefs.getString("theme_mode","Системная") ?: "Системная"
         languageName=prefs.getString("speech_language","Русский")?.takeIf{it in speechLanguages} ?: "Русский"
         replacements=try { val j=JSONObject(prefs.getString("replacements","{}")?:"{}"); j.keys().asSequence().associateWith{j.getString(it)} } catch(_:Exception){emptyMap()}
@@ -318,9 +322,20 @@ class MainActivity : ComponentActivity() {
         expenseNames=(expenseNames+notes.map{it.expenseCategory}).distinct().sorted()
         prefs.edit().putStringSet("projects",projectNames.toSet()).putStringSet("expense_categories",expenseNames.toSet()).apply()
         notes = notes.sortedByDescending { it.time }
+        val previous=prefs.getString("notes_v2","[]")?:"[]"
+        try {
+            if(previous!=encodeNotes(notes)) {
+                val f=android.util.AtomicFile(File(filesDir,"previous-notes.json"))
+                val out=f.startWrite()
+                try {out.write(previous.toByteArray(Charsets.UTF_8));f.finishWrite(out);lastLocalBackup=System.currentTimeMillis();prefs.edit().putLong("last_local_backup",lastLocalBackup).apply()}catch(e:Exception){f.failWrite(out);throw e}
+            }
+        }catch(_:Exception){message="Локальный снимок не сохранён. Проверь свободное место."}
         prefs.edit().putString("notes_v2",encodeNotes(notes)).apply()
         if(backupUri.isNotBlank()) writeBackup(Uri.parse(backupUri),false)
         syncReminders()
+    }
+    private fun recoverLocalSnapshot() {
+        try {val file=android.util.AtomicFile(File(filesDir,"previous-notes.json"));val restored=decodeNotes(String(file.readFully(),Charsets.UTF_8));notes=(notes+restored).distinctBy{it.id};persist();message="Предыдущий локальный снимок объединён с текущими записями."}catch(_:Exception){message="Нет доступного локального снимка."}
     }
     private fun syncReminders() {
         val manager=getSystemService(Context.ALARM_SERVICE) as android.app.AlarmManager
@@ -459,7 +474,10 @@ class MainActivity : ComponentActivity() {
         generation++
         speech?.destroy(); speech=null
         mode="idle"; partial=""; awake(false)
-        if(draft.isNotBlank()) saveDraft() else message="Диктовка завершена. Текст не получен."
+        if(draft.isNotBlank()) {
+            val candidates=if(draftKind=="Авто")splitDraft(draft,project) else emptyList()
+            if(candidates.size in 2..30 && candidates.map{it.kind}.distinct().size>1){splitOriginal=draft;splitSourceId=null;splitReview=candidates;rememberDraft();message="Обнаружено несколько разделов. Проверь предложенные записи."}else saveDraft()
+        } else message="Диктовка завершена. Текст не получен."
     }
     @Suppress("DEPRECATION")
     private fun beginAudio() {
@@ -532,7 +550,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
-                if(manual) handler.post { message="Резервная копия сохранена." }
+                handler.post {lastExternalBackup=System.currentTimeMillis();prefs.edit().putLong("last_external_backup",lastExternalBackup).apply();if(manual)message="Резервная копия сохранена."}
             } catch(_:Exception) { handler.post { message="Не удалось записать резервную копию. Данные на телефоне сохранены." } }
         }
     }
@@ -808,7 +826,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }) {
-        Scaffold(topBar={ TopAppBar(title={ Column { Text("AI Nottebook"); Text(if(tab=="Главная") "Умный блокнот · 0.9" else tab,style=MaterialTheme.typography.labelSmall) } },
+        Scaffold(topBar={ TopAppBar(title={ Column { Text("AI Nottebook"); Text(if(tab=="Главная") "Умный блокнот · 1.0" else tab,style=MaterialTheme.typography.labelSmall) } },
             navigationIcon={ IconButton(onClick={scope.launch{drawer.open()}},enabled=mode=="idle") { Text("☰",fontSize=24.sp) } },
             actions={
                 IconButton(onClick={ openSection("Поиск") },enabled=mode=="idle") { ToolbarSymbol(false) }
@@ -942,6 +960,8 @@ class MainActivity : ComponentActivity() {
                             Row(Modifier.fillMaxWidth().padding(vertical=6.dp)) { Text(key.first,Modifier.weight(1f)); Text(sum+" "+key.second) }
                             HorizontalDivider()
                         }
+                        Text("По месяцам",style=MaterialTheme.typography.titleLarge)
+                        confirmed.groupBy{SimpleDateFormat("yyyy-MM",Locale.ROOT).format(Date(it.time)) to it.currency}.entries.sortedWith(compareByDescending<Map.Entry<Pair<String,String>,List<Entry>>>{it.key.first}.thenBy{it.key.second}).forEach{(key,rows)->val sum=rows.mapNotNull{it.amount.toBigDecimalOrNull()}.fold(java.math.BigDecimal.ZERO){a,b->a+b}.stripTrailingZeros().toPlainString();Row(Modifier.fillMaxWidth().padding(vertical=6.dp)){Text(key.first,Modifier.weight(1f));Text(sum+" "+key.second)};HorizontalDivider()}
                         Text("Требуют проверки: "+(filtered.size-confirmed.size),style=MaterialTheme.typography.bodySmall)
                         Spacer(Modifier.height(12.dp))
                         Text("Детализация",style=MaterialTheme.typography.titleLarge)
@@ -1066,7 +1086,10 @@ class MainActivity : ComponentActivity() {
                 OutlinedButton(onClick={backup.launch("AI-Nottebook-backup.zip")},modifier=Modifier.fillMaxWidth()){Text("Экспорт резервной копии")}
                 OutlinedButton(onClick={restore.launch(arrayOf("application/zip","application/octet-stream"))},modifier=Modifier.fillMaxWidth()){Text("Восстановить из копии")}
                 OutlinedButton(onClick={cloud.launch("AI-Nottebook-sync.zip")},modifier=Modifier.fillMaxWidth()){Text("Выбрать файл автокопирования")}
-                Text(if(backupUri.isBlank()) "Автокопирование отключено" else "Автокопирование включено при изменении записей",style=MaterialTheme.typography.bodySmall)
+                Text(if(backupUri.isBlank()) "Внешнее автокопирование отключено" else "Внешнее автокопирование включено при изменении записей",style=MaterialTheme.typography.bodySmall)
+                if(lastExternalBackup>0)Text("Последняя внешняя копия: "+dateTimeLabel(lastExternalBackup),style=MaterialTheme.typography.bodySmall)
+                Text("Предыдущий локальный снимок текста сохраняется перед изменением записей. Он не переживает удаление приложения.",style=MaterialTheme.typography.bodySmall)
+                if(lastLocalBackup>0){Text("Локальный снимок: "+dateTimeLabel(lastLocalBackup),style=MaterialTheme.typography.bodySmall);OutlinedButton(onClick={recoverLocalSnapshot()},modifier=Modifier.fillMaxWidth()){Text("Восстановить отсутствующие записи")}}
                 if(backupUri.isNotBlank()) TextButton(onClick={backupUri="";prefs.edit().remove("backup_uri").apply()}){Text("Отключить автокопирование")}
                     }
                     "Онлайн ИИ" -> {
@@ -1140,7 +1163,7 @@ class MainActivity : ComponentActivity() {
         splitReview?.let { rows ->
             AlertDialog(onDismissRequest={splitReview=null},title={Text("Проверить разделение")},text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
                 Text("Проверь каждую запись и её раздел. Исходный текст сохранённой заметки не удаляется. Суммы расходов подтверждаются в карточках.")
-                rows.forEachIndexed{index,n->OutlinedTextField(value=n.text,onValueChange={v->splitReview=rows.mapIndexed{i,e->if(i==index)e.copy(text=v)else e}},label={Text("Запись "+(index+1))});CategoryPicker(n.kind,false,true){v->splitReview=rows.mapIndexed{i,e->if(i==index)e.copy(kind=v)else e}};HorizontalDivider()}
+                rows.forEachIndexed{index,n->OutlinedTextField(value=n.text,onValueChange={v->splitReview=rows.mapIndexed{i,e->if(i==index)e.copy(text=v)else e}},label={Text("Запись "+(index+1))});CategoryPicker(n.kind,false,true){v->splitReview=rows.mapIndexed{i,e->if(i==index)e.copy(kind=v)else e}};NamePicker("Проект",n.project,(projectNames+n.project).distinct(),true){v->splitReview=rows.mapIndexed{i,e->if(i==index)e.copy(project=v)else e}};HorizontalDivider()}
             }},confirmButton={TextButton(enabled=rows.isNotEmpty()&&rows.all{it.text.isNotBlank()},onClick={if(splitSourceId!=null||draft==splitOriginal){notes=rows+notes;if(splitSourceId==null){draft="";draftKind="Авто";rememberDraft();expandedEntry=false};persist();message="Сохранено записей: "+rows.size}else message="Черновик изменился. Разделение не применено.";splitReview=null}){Text("Сохранить записи")}},dismissButton={TextButton(onClick={splitReview=null}){Text("Отмена")}})
         }
         edit?.let { original ->
@@ -1325,7 +1348,7 @@ class ReminderReceiver:android.content.BroadcastReceiver() {
 
 @Composable
 private fun SectionIcon(label:String,size:Int=24) {
-    val res=when(label){"Заметки"->R.drawable.tt_notes_icon;"Задачи"->R.drawable.tt_tasks_icon;"Расходы","Валюта расходов"->R.drawable.tt_wallet_icon;"Идеи"->R.drawable.tt_ideas_icon;else->0}
+    val res=when(label){"Заметки"->R.drawable.tt_notes_icon;"Задачи"->R.drawable.tt_tasks_icon;"Расходы"->R.drawable.tt_wallet_icon;"Валюта расходов"->R.drawable.tt_currency_icon;"Идеи"->R.drawable.tt_ideas_icon;else->0}
     val tint=sectionColor(if(label=="Валюта расходов")"Расходы" else label,MaterialTheme.colorScheme.background.red<0.5f)
     if(res!=0) Icon(painterResource(res),contentDescription=null,tint=tint,modifier=Modifier.size(size.dp))
     else Text(menuSymbol(label),color=tint,fontSize=size.sp)

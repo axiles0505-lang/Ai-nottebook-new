@@ -2,7 +2,7 @@ name: Build Android APK
 on:
   workflow_dispatch:
   push:
-    branches: [v0.9]
+    branches: [v1.0]
     paths:
       - 'source.zip.b64'
       - 'app/**'
@@ -24,7 +24,7 @@ jobs:
         working-directory: project
         run: |
           sed -i 's/applicationId = "com.tt.notebook"/applicationId = "com.tt.ainottebook"/' app/build.gradle.kts
-          sed -i 's/versionCode = 1/versionCode = 9/; s/versionName = "0.1.0"/versionName = "0.9.0"/' app/build.gradle.kts
+          sed -i 's/versionCode = 1/versionCode = 10/; s/versionName = "0.1.0"/versionName = "1.0.0"/' app/build.gradle.kts
           sed -i 's/android:name="\.MainActivity"/android:name="com.tt.notebook.MainActivity"/' app/src/main/AndroidManifest.xml
           sed -i 's/TT Notebook/AI Nottebook/g' app/src/main/AndroidManifest.xml
           python3 - <<'PY'
@@ -34,8 +34,8 @@ jobs:
           ET.register_namespace('android', ns)
           tree = ET.parse(path)
           app = tree.getroot().find('application')
-          app.set('{'+ns+'}icon', '@drawable/tt_launcher')
-          app.set('{'+ns+'}roundIcon', '@drawable/tt_launcher')
+          app.set('{'+ns+'}icon', '@mipmap/tt_app_icon')
+          app.set('{'+ns+'}roundIcon', '@mipmap/tt_app_icon')
           ET.SubElement(tree.getroot(), 'uses-permission', {'{'+ns+'}name':'android.permission.POST_NOTIFICATIONS'})
           ET.SubElement(app, 'receiver', {'{'+ns+'}name':'com.tt.notebook.ReminderReceiver','{'+ns+'}exported':'false'})
           tree.write(path, encoding='utf-8', xml_declaration=True)
@@ -81,12 +81,12 @@ jobs:
           APK=project/app/build/outputs/apk/debug/app-debug.apk
           TOOLS=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
           "$TOOLS/aapt" dump badging "$APK" | tee apk-info.txt
-          grep -F "package: name='com.tt.ainottebook' versionCode='9' versionName='0.9.0'" apk-info.txt
+          grep -F "package: name='com.tt.ainottebook' versionCode='10' versionName='1.0.0'" apk-info.txt
           "$TOOLS/apksigner" verify --verbose "$APK"
           mkdir -p dist
-          cp "$APK" "dist/AI-Nottebook-0.9-${{ steps.signing.outputs.kind }}.apk"
+          cp "$APK" "dist/AI-Nottebook-1.0-${{ steps.signing.outputs.kind }}.apk"
       - uses: actions/upload-artifact@v4
         with:
-          name: ai-nottebook-0.9-${{ steps.signing.outputs.kind }}-apk
+          name: ai-nottebook-1.0-${{ steps.signing.outputs.kind }}-apk
           path: dist/*.apk
           if-no-files-found: error
