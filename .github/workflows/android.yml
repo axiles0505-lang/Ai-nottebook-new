@@ -23,11 +23,11 @@ jobs:
       - name: Set AI Nottebook identity and version
         working-directory: project
         run: |
-          sed -i 's/applicationId = "com.tt.notebook"/applicationId = "com.tt.aihealth.preview14"/' app/build.gradle.kts
-          sed -i 's/versionCode = 1/versionCode = 5/; s/versionName = "0.1.0"/versionName = "1.4.0"/' app/build.gradle.kts
+          sed -i 's/applicationId = "com.tt.notebook"/applicationId = "com.tt.aihealth.preview15"/' app/build.gradle.kts
+          sed -i 's/versionCode = 1/versionCode = 6/; s/versionName = "0.1.0"/versionName = "1.5.0"/' app/build.gradle.kts
           sed -i 's/android:name="\.MainActivity"/android:name="com.tt.notebook.MainActivity"/' app/src/main/AndroidManifest.xml
           sed -i 's/TT Notebook/AI Nottebook/g' app/src/main/AndroidManifest.xml
-          grep -F 'applicationId = "com.tt.aihealth.preview14"' app/build.gradle.kts
+          grep -F 'applicationId = "com.tt.aihealth.preview15"' app/build.gradle.kts
       - name: Enable experimental local health module
         working-directory: project
         run: |
@@ -47,7 +47,7 @@ jobs:
           a = lambda name: "{"+ns+"}"+name
           app = root.find("application")
           assert app is not None
-          app.set(a("label"), "AI Health 1.4")
+          app.set(a("label"), "AI Health 1.5")
           app.set(a("usesCleartextTraffic"), "false")
           if not any(x.get(a("name")) == "android.permission.INTERNET" for x in root.findall("uses-permission")):
               root.insert(0, ET.Element("uses-permission", {a("name"): "android.permission.INTERNET"}))
@@ -93,12 +93,12 @@ jobs:
           APK=project/app/build/outputs/apk/debug/app-debug.apk
           TOOLS=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
           "$TOOLS/aapt" dump badging "$APK" | tee apk-info.txt
-          grep -F "package: name='com.tt.aihealth.preview14' versionCode='5' versionName='1.4.0'" apk-info.txt
+          grep -F "package: name='com.tt.aihealth.preview15' versionCode='6' versionName='1.5.0'" apk-info.txt
           "$TOOLS/apksigner" verify --verbose "$APK"
           mkdir -p dist
-          cp "$APK" dist/AI-Health-1.4.apk
+          cp "$APK" dist/AI-Health-1.5.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: ai-health-1.4-apk
-          path: dist/AI-Health-1.4.apk
+          name: ai-health-1.5-apk
+          path: dist/AI-Health-1.5.apk
           if-no-files-found: error

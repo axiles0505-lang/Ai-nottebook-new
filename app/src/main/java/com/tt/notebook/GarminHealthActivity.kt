@@ -156,6 +156,54 @@ class GarminHealthActivity : ComponentActivity() {
     private val providerButtons=mutableMapOf<Provider,Button>()
     private lateinit var comparison: LinearLayout
     private lateinit var sourceStatus: TextView
+    private lateinit var daily: LinearLayout
+    private lateinit var coverage: LinearLayout
+    private val todayNights=mutableMapOf<Provider,Night>()
+    private var readFinished=false
+    private fun renderDaily() {
+        daily.removeAllViews()
+        coverage.removeAllViews()
+        val fmt=DateTimeFormatter.ofPattern("dd.MM.yyyy")
+        val today=LocalDate.now()
+        val c=card()
+        daily.addView(c)
+        c.addView(label("Утренний обзор",22f,ink,true))
+        c.addView(label(today.format(fmt)+" · данные двух источников отдельно",13f,muted))
+        if(!readFinished){c.addView(label("Обнови данные для сводки.",14f,muted));return}
+        fun value(n:Long?,unit:String)=n?.let{display(it.toDouble(),unit)}?:"нет данных"
+        Provider.values().forEach { p ->
+            val days=sourceResults[p]?.days.orEmpty()
+            val n=todayNights[p]
+            val yesterday=days.firstOrNull{it.date==today.minusDays(1)}
+            c.addView(label(p.title,17f,teal,true).apply{setPadding(0,dp(15),0,dp(5))})
+            c.addView(label("Сон сегодня: "+value(n?.asleep,"мин"),18f,ink,true))
+            if(n!=null && n.asleep==null)c.addView(label("Сессия: "+value(n.duration,"мин")+" (фазы не переданы)",13f,muted))
+            c.addView(label("Вчера: шаги "+value(yesterday?.steps,"шагов")+" · пульс покоя "+value(yesterday?.resting,"уд/мин"),13f,muted))
+            val sleep=days.take(7).mapNotNull{it.night?.asleep}
+            if(sleep.isNotEmpty()) c.addView(label("Средний сон за 7 полных дней: "+display(sleep.average(),"мин")+" · "+sleep.size+"/7",13f,muted))
+        }
+        c.addView(label("Сегодняшний сон — основная завершённая сессия по дате окончания. Данные устройств могут отличаться; сводка не является медицинским заключением.",12f,muted).apply{setPadding(0,dp(12),0,0)})
+        c.addView(action("Спросить ИИ",true){navigate(2)})
+        val q=card()
+        coverage.addView(q)
+        q.addView(label("Полнота данных",19f,ink,true))
+        q.addView(label("Число дней с записями за последние 7 полных дней. Пропуски не равны нулю.",13f,muted))
+        val fields=listOf<Pair<String,(Day)->Long?>>("Сон" to {it.night?.asleep},"Шаги" to {it.steps},"Средний пульс" to {it.pulse},"Пульс покоя" to {it.resting},"SpO₂" to {it.oxygen},"HRV" to {it.hrv})
+        q.addView(label("Показатель                     Garmin / WHOOP",12f,muted).apply{setPadding(0,dp(10),0,0)})
+        for((name,metric) in fields) {
+            val row=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;setPadding(0,dp(8),0,dp(8))}
+            row.addView(label(name,14f,ink),LinearLayout.LayoutParams(0,-2,2f))
+            Provider.values().forEach{p->
+                val result=sourceResults[p]
+                val count=result?.days?.take(7)?.count{metric(it)!=null}
+                val item=label(count?.let{"$it/7"}?:"—",14f,if(count==7)teal else muted,true)
+                item.gravity=android.view.Gravity.CENTER
+                row.addView(item,LinearLayout.LayoutParams(0,-2,1f))
+            }
+            q.addView(row)
+        }
+        q.addView(label("Если показатель отсутствует, проверь разрешения и экспорт в приложении производителя. Не все метрики передаются через Health Connect.",13f,muted))
+    }
     private var detectedModels = emptyList<String>()
     private fun manualKey()="manual_model_"+provider.name
     private fun selectProvider(p:Provider) {
@@ -184,6 +232,7 @@ class GarminHealthActivity : ComponentActivity() {
         }
         render(snapshot)
         renderComparison()
+        renderDaily()
     }
     private fun renderComparison() {
         comparison.removeAllViews()
@@ -437,6 +486,8 @@ class GarminHealthActivity : ComponentActivity() {
         refresh = action("Обновить данные",true) { load() }
         status.addView(refresh)
         overview.addView(status)
+        daily=column();overview.addView(daily)
+        coverage=column();overview.addView(coverage)
         overview.addView(label("Последний полный день",20f,ink,true).apply { setPadding(0,dp(8),0,dp(12)) })
         summary = column(); overview.addView(summary)
         trends.addView(label("Динамика",24f,ink,true))
@@ -470,6 +521,11 @@ class GarminHealthActivity : ComponentActivity() {
             inputType=android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
         }
         aiCard.addView(aiQuestion)
+        listOf("Как улучшить сон?" to "Проанализируй сон и предложи практические способы улучшить режим.",
+            "Сравнить устройства" to "Сравни Garmin и WHOOP по совпадающим датам. Объясни ограничения и расхождения.",
+            "Что изменилось?" to "Какие тенденции видны за выбранный период? Что стоит отслеживать дальше?").forEach{(title,q)->
+            aiCard.addView(action(title,false){aiQuestion.setText(q)})
+        }
         aiAsk=action("Получить AI анализ",true){askAi()}
         aiCard.addView(aiAsk)
         aiCard.addView(action("Настроить подключение",false){configureAi()})
@@ -592,7 +648,8 @@ class GarminHealthActivity : ComponentActivity() {
         if (!::report.isInitialized || !refresh.isEnabled) return
         refresh.isEnabled = false
         snapshot=emptyList(); render(snapshot); insightText.text="Загрузка…"
-        sourceResults.clear(); detectedModels=emptyList(); updateModel()
+        sourceResults.clear(); todayNights.clear(); readFinished=false; detectedModels=emptyList(); updateModel()
+        renderDaily()
         renderComparison()
         sourceStatus.text="Чтение источников…"
         report.text = "Читаю данные..."
@@ -619,6 +676,15 @@ class GarminHealthActivity : ComponentActivity() {
                     catch(e:Exception){errors.add(name);emptyList()}
                 }
                 val sleepRecords=optional(SleepSessionRecord::class,"сон")
+                if(allowed(SleepSessionRecord::class)) {
+                    try {
+                        val now=Instant.now()
+                        val todayRecords=readAll(client,SleepSessionRecord::class,today.minusDays(1).atStartOfDay(zone).toInstant(),now,p)
+                            .filter{it.endTime<=now && it.endTime.atZone(zone).toLocalDate()==today}
+                        todayRecords.maxByOrNull{Duration.between(it.startTime,it.endTime)}?.let{todayNights[p]=night(it)}
+                    }catch(e:CancellationException){throw e}
+                    catch(_:Exception){errors.add("сон сегодня")}
+                }
                 val nights=sleepRecords.filter{it.endTime<=to}
                     .groupBy{it.endTime.atZone(zone).toLocalDate()}
                     .mapValues{(_,records)->night(records.maxByOrNull{Duration.between(it.startTime,it.endTime)}!!)}
@@ -661,6 +727,7 @@ class GarminHealthActivity : ComponentActivity() {
                 }
                 sourceResults[p]=SourceResult(days,models.toList().sorted(),errors.toList())
                 }
+                readFinished=true
                 showProvider()
             } catch(e:CancellationException){throw e}
               catch(e:Exception){report.text="Ошибка чтения ("+e.javaClass.simpleName+"). Проверь разрешения."}
