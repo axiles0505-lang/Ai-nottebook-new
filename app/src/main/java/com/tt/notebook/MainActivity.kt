@@ -20,6 +20,14 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -158,7 +166,9 @@ class MainActivity : ComponentActivity() {
             val dark = isSystemInDarkTheme()
             MaterialTheme(colorScheme = if(dark) darkColorScheme(primary=Color(0xFFA8DCCB), secondary=Color(0xFFB7CCC3), primaryContainer=Color(0xFF203D35), onPrimaryContainer=Color(0xFFD8F4E9), background=Color(0xFF101A17), surface=Color(0xFF17231F), onSurface=Color(0xFFE1EDE7))
             else lightColorScheme(primary=Color(0xFF006B55),secondary=Color(0xFF46655B),primaryContainer=Color(0xFFE5F3ED),onPrimaryContainer=Color(0xFF12392E),background=Color(0xFFF5F8F6),onBackground=Color(0xFF172B24),surface=Color(0xFFFFFFFF),onSurface=Color(0xFF172B24),surfaceVariant=Color(0xFFE8EFEB),onSurfaceVariant=Color(0xFF46574F))) {
-                Screen()
+                var splash by rememberSaveable { mutableStateOf(savedInstanceState == null) }
+                LaunchedEffect(Unit) { if(splash) { delay(950); splash=false } }
+                if(splash) BrandSplash() else Screen()
             }
         }
     }
@@ -494,12 +504,12 @@ class MainActivity : ComponentActivity() {
         LaunchedEffect(mode) { while(mode!="idle") { now=System.currentTimeMillis(); delay(500) } }
         val elapsed=((now-startedAt)/1000).coerceAtLeast(0)
         val filtered=notes.filter { (tab=="Поиск" || it.kind==tab) && (query.isBlank() || (it.text+" "+it.project+" "+it.currency+" "+it.kind+" "+it.amount).contains(query,true)) }
-        Scaffold(topBar={ TopAppBar(title={ Column { Text("AI Nottebook"); Text(if(tab=="Главная") "Личный и рабочий блокнот · 0.4" else tab,style=MaterialTheme.typography.labelSmall) } },
+        Scaffold(topBar={ TopAppBar(title={ Column { Text("AI Nottebook"); Text(if(tab=="Главная") "Умный блокнот · 0.4" else tab,style=MaterialTheme.typography.labelSmall) } },
             navigationIcon={ if(tab!="Главная") TextButton(onClick={openSection("Главная")}) { Text("‹") } },
             actions={
                 TextButton(onClick={ openSection("Поиск") },enabled=mode=="idle") { Text("Поиск") }
                 TextButton(onClick={ settings=true },enabled=mode=="idle") { Text("Настройки") }
-            } }) },
+            }) },
             bottomBar={
                 Surface(shadowElevation=4.dp) {
                     Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal=16.dp,vertical=8.dp)) {
@@ -690,6 +700,21 @@ class MainActivity : ComponentActivity() {
         }
         remove?.let { n ->
             AlertDialog(onDismissRequest={remove=null},title={Text("Удалить запись?")},text={Text("Запись исчезнет из блокнота. Ранее сделанные резервные копии не изменятся, кроме файла автокопирования.")},confirmButton={TextButton(onClick={notes=notes.filter{it.id!=n.id};persist();remove=null}){Text("Удалить")}},dismissButton={TextButton(onClick={remove=null}){Text("Отмена")}})
+        }
+    }
+}
+
+@Composable
+private fun BrandSplash() {
+    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF080B0F),Color(0xFF1D242C),Color(0xFF080B0F)))),contentAlignment=Alignment.Center) {
+        Column(horizontalAlignment=Alignment.CenterHorizontally,modifier=Modifier.padding(24.dp)) {
+            Image(painter=painterResource(R.drawable.tt_launcher),contentDescription="TT",modifier=Modifier.size(208.dp))
+            Spacer(Modifier.height(20.dp))
+            Text("AI Nottebook",color=Color(0xFFE6E8EB),fontSize=34.sp,fontWeight=FontWeight.SemiBold,textAlign=TextAlign.Center)
+            Spacer(Modifier.height(16.dp))
+            Box(Modifier.width(180.dp).height(1.dp).background(Brush.horizontalGradient(listOf(Color.Transparent,Color(0xFFD8B48A),Color.Transparent))))
+            Spacer(Modifier.height(16.dp))
+            Text("Умный блокнот",color=Color(0xFFBDC2CA),fontSize=19.sp)
         }
     }
 }
