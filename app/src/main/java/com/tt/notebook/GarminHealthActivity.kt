@@ -103,7 +103,7 @@ class GarminHealthActivity : ComponentActivity() {
         val data=aiReport()
         if(data.isBlank()){aiAnswer.text="Нет доступных записей для анализа выбранных источников.";return}
         val preview=ScrollView(this).apply{addView(TextView(this@GarminHealthActivity).apply{
-            setPadding(dp(20),dp(10),dp(20),dp(10));textSize=13f;textIsSelectable=true
+            setPadding(dp(20),dp(10),dp(20),dp(10));textSize=13f;setTextIsSelectable(true)
             text="Адрес: "+endpoint+"\n\nВопрос: "+question+"\n\nДанные здоровья:\n"+data+
                 "\n\nДанные передаются выбранному серверу и OpenAI API. Возможны расходы API. Анализ не заменяет врача."
         })}
