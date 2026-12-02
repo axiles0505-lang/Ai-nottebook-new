@@ -2,7 +2,7 @@ name: Build Android APK
 on:
   workflow_dispatch:
   push:
-    branches: [main, v0.4, v0.5, v0.6, v0.7]
+    branches: [main, v0.4, v0.5, v0.6, v0.7, v0.8]
     paths:
       - 'source.zip.b64'
       - 'app/**'
@@ -24,7 +24,7 @@ jobs:
         working-directory: project
         run: |
           sed -i 's/applicationId = "com.tt.notebook"/applicationId = "com.tt.ainottebook"/' app/build.gradle.kts
-          sed -i 's/versionCode = 1/versionCode = 7/; s/versionName = "0.1.0"/versionName = "0.7.0"/' app/build.gradle.kts
+          sed -i 's/versionCode = 1/versionCode = 8/; s/versionName = "0.1.0"/versionName = "0.8.0"/' app/build.gradle.kts
           sed -i 's/android:name="\.MainActivity"/android:name="com.tt.notebook.MainActivity"/' app/src/main/AndroidManifest.xml
           sed -i 's/TT Notebook/AI Nottebook/g' app/src/main/AndroidManifest.xml
           python3 - <<'PY'
@@ -36,6 +36,8 @@ jobs:
           app = tree.getroot().find('application')
           app.set('{'+ns+'}icon', '@drawable/tt_launcher')
           app.set('{'+ns+'}roundIcon', '@drawable/tt_launcher')
+          ET.SubElement(tree.getroot(), 'uses-permission', {'{'+ns+'}name':'android.permission.POST_NOTIFICATIONS'})
+          ET.SubElement(app, 'receiver', {'{'+ns+'}name':'com.tt.notebook.ReminderReceiver','{'+ns+'}exported':'false'})
           tree.write(path, encoding='utf-8', xml_declaration=True)
           PY
           grep -F 'applicationId = "com.tt.ainottebook"' app/build.gradle.kts
@@ -54,12 +56,12 @@ jobs:
           APK=project/app/build/outputs/apk/debug/app-debug.apk
           TOOLS=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
           "$TOOLS/aapt" dump badging "$APK" | tee apk-info.txt
-          grep -F "package: name='com.tt.ainottebook' versionCode='7' versionName='0.7.0'" apk-info.txt
+          grep -F "package: name='com.tt.ainottebook' versionCode='8' versionName='0.8.0'" apk-info.txt
           "$TOOLS/apksigner" verify --verbose "$APK"
           mkdir -p dist
-          cp "$APK" dist/AI-Nottebook-0.7.apk
+          cp "$APK" dist/AI-Nottebook-0.8.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: ai-nottebook-0.7-apk
-          path: dist/AI-Nottebook-0.7.apk
+          name: ai-nottebook-0.8-apk
+          path: dist/AI-Nottebook-0.8.apk
           if-no-files-found: error

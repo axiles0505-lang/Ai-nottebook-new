@@ -68,7 +68,7 @@ private val audioExtensions=setOf("m4a","mp3","wav","ogg","webm","mp4","mpeg","m
 private val speechLanguages=linkedMapOf("Русский" to "ru-RU","English" to "en-US","Nederlands" to "nl-NL","Deutsch" to "de-DE","العربية" to "ar-SA","Türkçe" to "tr-TR","Français" to "fr-FR","Español" to "es-ES")
 private fun audioNameValid(name:String)=name.matches(Regex("[a-zA-Z0-9._-]+")) && name.substringAfterLast(".","").lowercase(Locale.ROOT) in audioExtensions
 private fun menuSymbol(label:String)=when(label) {
-    "Главная"->"⌂"; "Заметки"->"▤"; "Задачи"->"☑"; "Расходы"->"₽"; "Идеи"->"◇"; "Поиск"->"⌕"; "Аудиозаписи"->"♫"; "Импорт аудио"->"↓"; "Оформление"->"◐"; "Проекты и категории"->"▣"; "Валюта расходов"->"₽"; "Хранение"->"▥"; "Онлайн ИИ"->"✦"; "Язык и автозамены"->"А"; else->"›"
+    "Главная"->"⌂"; "Заметки"->"▤"; "Задачи"->"☑"; "Расходы"->"▥"; "Идеи"->"◇"; "Поиск"->"⌕"; "Аудиозаписи"->"♫"; "Импорт аудио"->"↓"; "Оформление"->"◐"; "Проекты и категории"->"▣"; "Валюта расходов"->"▥"; "Хранение"->"▥"; "Онлайн ИИ"->"✦"; "Язык и автозамены"->"А"; else->"›"
 }
 private val currencies = listOf("RUB","EUR","USD","AED","SAR","GBP","CHF","CNY","TRY","KZT","GEL","AMD","UZS","BYN","INR","JPY")
 private data class Entry(
@@ -81,17 +81,20 @@ private data class Entry(
     val currency: String = "",
     val done: Boolean = false,
     val audio: String = "",
-    val expenseCategory: String = "Без категории"
+    val expenseCategory: String = "Без категории",
+    val due: Long = 0L,
+    val priority: String = "Обычный",
+    val reminder: Boolean = false
 ) {
     fun json() = JSONObject().put("id",id).put("time",time).put("text",text)
         .put("kind",kind).put("project",project).put("amount",amount)
-        .put("currency",currency).put("done",done).put("audio",audio).put("expenseCategory",expenseCategory)
+        .put("currency",currency).put("done",done).put("audio",audio).put("expenseCategory",expenseCategory).put("due",due).put("priority",priority).put("reminder",reminder)
     companion object {
         fun read(j: JSONObject) = Entry(j.optString("id", UUID.randomUUID().toString()),
             j.optLong("time",System.currentTimeMillis()),j.optString("text"),
             j.optString("kind","Заметки").takeIf { it in kinds } ?: "Заметки",
             j.optString("project","Личное"),j.optString("amount"),j.optString("currency"),
-            j.optBoolean("done"),j.optString("audio").takeIf { audioNameValid(it) } ?: "", j.optString("expenseCategory","Без категории"))
+            j.optBoolean("done"),j.optString("audio").takeIf { audioNameValid(it) } ?: "", j.optString("expenseCategory","Без категории"),j.optLong("due",0L),j.optString("priority","Обычный"),j.optBoolean("reminder",false))
     }
 }
 private fun encodeNotes(notes: List<Entry>) = JSONArray().apply { notes.forEach { put(it.json()) } }.toString()
@@ -100,13 +103,34 @@ private fun decodeNotes(raw: String): List<Entry> {
     return (0 until a.length()).map { Entry.read(a.getJSONObject(it)) }
 }
 private fun classify(text: String): String {
-    val t = text.lowercase(Locale.ROOT)
-    return when {
-        Regex("оплатил|заплатил|потратил|расход|купил|перев[её]л").containsMatchIn(t) -> "Расходы"
-        Regex("надо|нужно|позвонить|сделать|задача|напомни|заказать").containsMatchIn(t) -> "Задачи"
-        Regex("идея|придумал|предлагаю|можно было бы").containsMatchIn(t) -> "Идеи"
-        else -> "Заметки"
-    }
+    val t=text.trim().lowercase(Locale.ROOT)
+    val prefixes=linkedMapOf("Заметки" to "заметка|заметки","Задачи" to "задача|задачи|напомни","Расходы" to "расход|расходы|затраты","Идеи" to "идея|идеи")
+    prefixes.forEach{(kind,words)->if(Regex("^(?:"+words+")(?:\\s*[:—-]|\\s+|$)").containsMatchIn(t))return kind}
+    val matches=mutableListOf<String>()
+    if(Regex("""\b(оплатил[аи]?|заплатил[аи]?|потратил[аи]?|купил[аи]?|перев[её]л[аи]?|расходы|затраты)\b""").containsMatchIn(t))matches.add("Расходы")
+    if(Regex("""\b(надо|нужно|позвонить|сделать|напомни|заказать)\b""").containsMatchIn(t))matches.add("Задачи")
+    if(Regex("""\b(идея|придумал[аи]?|предлагаю)\b|можно было бы""").containsMatchIn(t))matches.add("Идеи")
+    return matches.distinct().singleOrNull() ?: "Заметки"
+}
+private fun splitDraft(text:String,project:String):List<Entry> {
+    val parts=text.trim().split(Regex("""[\n;]+|(?<=[.!?])\s+(?=[А-ЯA-Z])|(?i)\s+(?=(?:заметка|задача|расходы?|идея)\s*[:—-])"""))
+        .map{it.trim()}.filter{it.isNotBlank()}
+    return parts.map{Entry(text=it,kind=classify(it),project=project)}
+}
+private fun dateFloor(value:Long):Long=java.util.Calendar.getInstance().apply{timeInMillis=value;set(java.util.Calendar.HOUR_OF_DAY,0);set(java.util.Calendar.MINUTE,0);set(java.util.Calendar.SECOND,0);set(java.util.Calendar.MILLISECOND,0)}.timeInMillis
+private fun dateLabel(value:Long):String=SimpleDateFormat("dd.MM.yyyy",Locale.getDefault()).format(Date(value))
+private fun dateTimeLabel(value:Long):String=SimpleDateFormat("dd.MM.yyyy HH:mm",Locale.getDefault()).format(Date(value))
+private fun periodStart(period:String):Long {
+    val c=java.util.Calendar.getInstance().apply{timeInMillis=dateFloor(System.currentTimeMillis())}
+    when(period){"Неделя"->c.add(java.util.Calendar.DAY_OF_YEAR,-6);"Месяц"->c.set(java.util.Calendar.DAY_OF_MONTH,1)}
+    return if(period=="Всё время")0L else c.timeInMillis
+}
+private fun sectionColor(label:String,dark:Boolean=false):Color=when(label){
+    "Заметки"->if(dark)Color(0xFF82B1FF)else Color(0xFF245DA8)
+    "Задачи"->if(dark)Color(0xFF78D9B2)else Color(0xFF16764E)
+    "Расходы"->if(dark)Color(0xFFFFCF78)else Color(0xFF925B10)
+    "Идеи"->if(dark)Color(0xFFD4B2FF)else Color(0xFF7843B5)
+    else->if(dark)Color(0xFFD5D9DE)else Color(0xFF29313A)
 }
 private fun suggestExpense(text:String,defaultCurrency:String=""):Pair<String,String> {
     val r=Regex("""(?i)(?<![\d.,])(\d+(?:[.,]\d+)?)(?:\s*(тыс(?:яч[аи]?)?\.?|млн|миллион(?:а|ов)?))?\s*(₽|€|\$|£|руб(?:лей|ля|ль)?\.?|евро|доллар(?:а|ов)?|дирхам(?:а|ов)?|риал(?:а|ов)?|фунт(?:а|ов)?|франк(?:а|ов)?|юан(?:ь|я|ей)|лир(?:а|ы)?|тенге|лари|драм(?:а|ов)?|сум(?:а|ов)?|рупи(?:я|й|и)|иен(?:а|ы)?|RUB|EUR|USD|AED|SAR|GBP|CHF|CNY|TRY|KZT|GEL|AMD|UZS|BYN|INR|JPY)(?![\p{L}])""")
@@ -192,6 +216,9 @@ class MainActivity : ComponentActivity() {
     private var aiToken by mutableStateOf("")
     private var aiBusy by mutableStateOf(false)
     private var aiResult by mutableStateOf<String?>(null)
+    private var splitReview by mutableStateOf<List<Entry>?>(null)
+    private var splitOriginal=""
+    private var splitSourceId:String?=null
     private var aiCategory by mutableStateOf("")
     private var aiProject by mutableStateOf("")
     private var aiAmount by mutableStateOf("")
@@ -232,6 +259,7 @@ class MainActivity : ComponentActivity() {
             else lightColorScheme(primary=Color(0xFF29313A),onPrimary=Color.White,secondary=Color(0xFF505A65),onSecondary=Color.White,primaryContainer=Color(0xFFE6E9ED),onPrimaryContainer=Color(0xFF171B20),secondaryContainer=Color(0xFFE1E5EA),onSecondaryContainer=Color(0xFF20252B),tertiary=Color(0xFF535D69),tertiaryContainer=Color(0xFFE2E6EB),background=Color(0xFFF4F5F7),onBackground=Color(0xFF171B20),surface=Color.White,onSurface=Color(0xFF171B20),surfaceVariant=Color(0xFFE7EAEE),onSurfaceVariant=Color(0xFF505A65),surfaceTint=Color(0xFF525C66),outline=Color(0xFF8A929C))) {
                 var splash by rememberSaveable { mutableStateOf(savedInstanceState == null) }
                 LaunchedEffect(Unit) { if(splash) { delay(950); splash=false } }
+                SideEffect { androidx.core.view.WindowCompat.getInsetsController(window,window.decorView).apply { isAppearanceLightStatusBars=!dark&&!splash;isAppearanceLightNavigationBars=!dark&&!splash };window.statusBarColor=if(dark||splash)0xFF101317.toInt() else 0xFFFFFFFF.toInt() }
                 if(splash) BrandSplash() else Screen()
             }
         }
@@ -290,6 +318,25 @@ class MainActivity : ComponentActivity() {
         notes = notes.sortedByDescending { it.time }
         prefs.edit().putString("notes_v2",encodeNotes(notes)).apply()
         if(backupUri.isNotBlank()) writeBackup(Uri.parse(backupUri),false)
+        syncReminders()
+    }
+    private fun syncReminders() {
+        val manager=getSystemService(Context.ALARM_SERVICE) as android.app.AlarmManager
+        val old=prefs.getStringSet("scheduled_reminders",emptySet()).orEmpty()
+        val active=notes.filter{it.kind=="Задачи"&&!it.done&&it.reminder&&it.due>System.currentTimeMillis()}
+        fun pending(id:String):android.app.PendingIntent {
+            val intent=Intent(this,ReminderReceiver::class.java).apply{data=Uri.parse("ttnote://reminder/"+id);putExtra("id",id)}
+            return android.app.PendingIntent.getBroadcast(this,0,intent,android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE)
+        }
+        old.forEach{manager.cancel(pending(it))}
+        active.forEach{n->try{manager.setAndAllowWhileIdle(android.app.AlarmManager.RTC_WAKEUP,n.due,pending(n.id))}catch(_:Exception){}}
+        prefs.edit().putStringSet("scheduled_reminders",active.map{it.id}.toSet()).apply()
+    }
+    private fun reviewSplit(entry:Entry?=null) {
+        val original=entry?.text?:draft
+        if(original.isBlank())return
+        splitOriginal=original;splitSourceId=entry?.id
+        splitReview=splitDraft(original,entry?.project?:project)
     }
     private fun saveDraft(audio: String = "") {
         if(draft.isBlank() && audio.isBlank()) return
@@ -651,6 +698,9 @@ class MainActivity : ComponentActivity() {
         var advancedAi by remember { mutableStateOf(false) }
         var projectFilter by remember { mutableStateOf("Все проекты") }
         var expenseFilter by remember { mutableStateOf("Все категории") }
+        var period by remember { mutableStateOf("Всё время") }
+        var customStart by remember { mutableStateOf(dateFloor(System.currentTimeMillis())) }
+        var customEnd by remember { mutableStateOf(dateFloor(System.currentTimeMillis())) }
         var edit by remember { mutableStateOf<Entry?>(null) }
         var remove by remember { mutableStateOf<Entry?>(null) }
         var consent by remember { mutableStateOf(false) }
@@ -667,6 +717,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         var now by remember { mutableStateOf(System.currentTimeMillis()) }
+        val notifications=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()){granted->message=if(granted)"Уведомления разрешены." else "Уведомления отключены в Android.";syncReminders()}
         val mic=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             if(granted) { if(pendingMode=="audio") beginAudio() else beginSpeech() }
             else message="Для записи нужен доступ к микрофону."
@@ -699,7 +750,7 @@ class MainActivity : ComponentActivity() {
         val restore=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if(uri!=null) restoreBackup(uri) }
         LaunchedEffect(mode) { while(mode!="idle") { now=System.currentTimeMillis(); delay(500) } }
         val elapsed=((now-startedAt)/1000).coerceAtLeast(0)
-        val filtered=notes.filter { (tab=="Поиск" || (tab=="Аудиозаписи" && it.audio.isNotBlank()) || it.kind==tab) && (query.isBlank() || (it.text+" "+it.project+" "+it.currency+" "+it.kind+" "+it.amount+" "+it.expenseCategory).contains(query,true)) && (projectFilter=="Все проекты" || it.project==projectFilter) && (expenseFilter=="Все категории" || it.expenseCategory==expenseFilter) }
+        val filtered=notes.filter { (tab=="Поиск" || (tab=="Аудиозаписи" && it.audio.isNotBlank()) || it.kind==tab) && (query.isBlank() || (it.text+" "+it.project+" "+it.currency+" "+it.kind+" "+it.amount+" "+it.expenseCategory).contains(query,true)) && (projectFilter=="Все проекты" || it.project==projectFilter) && (expenseFilter=="Все категории" || it.expenseCategory==expenseFilter) && (tab!="Расходы" || (if(period=="Период") dateFloor(it.time) in customStart..customEnd else it.time>=periodStart(period))) }
         ModalNavigationDrawer(drawerState=drawer,gesturesEnabled=mode=="idle",drawerContent={
             ModalDrawerSheet(Modifier.width(300.dp),drawerContainerColor=MaterialTheme.colorScheme.surface) {
                 Column(Modifier.fillMaxHeight().verticalScroll(rememberScrollState()).padding(horizontal=12.dp,vertical=8.dp)) {
@@ -724,7 +775,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }) {
-        Scaffold(topBar={ TopAppBar(title={ Column { Text("AI Nottebook"); Text(if(tab=="Главная") "Умный блокнот · 0.7" else tab,style=MaterialTheme.typography.labelSmall) } },
+        Scaffold(topBar={ TopAppBar(title={ Column { Text("AI Nottebook"); Text(if(tab=="Главная") "Умный блокнот · 0.8" else tab,style=MaterialTheme.typography.labelSmall) } },
             navigationIcon={ IconButton(onClick={scope.launch{drawer.open()}},enabled=mode=="idle") { Text("☰",fontSize=24.sp) } },
             actions={
                 IconButton(onClick={ openSection("Поиск") },enabled=mode=="idle") { ToolbarSymbol(false) }
@@ -736,7 +787,7 @@ class MainActivity : ComponentActivity() {
                             Button(onClick={
                                 if(tab in kinds && draft.isBlank()) { draftKind=tab; rememberDraft() }
                                 openSection("Главная"); expandedEntry=true; start("speech")
-                            },modifier=Modifier.fillMaxWidth().height(54.dp)) { Icon(painterResource(R.drawable.tt_mic),contentDescription=null,modifier=Modifier.size(24.dp)); Spacer(Modifier.width(10.dp)); Text("Начать диктовку") }
+                            },modifier=Modifier.fillMaxWidth().height(54.dp),colors=ButtonDefaults.buttonColors(containerColor=Color(0xFF1468C7),contentColor=Color.White)) { Icon(painterResource(R.drawable.tt_mic),contentDescription=null,modifier=Modifier.size(24.dp)); Spacer(Modifier.width(10.dp)); Text("Начать диктовку") }
                         } else {
                             Button(onClick={if(mode=="audio") finishAudio() else finishSpeech()},
                                 enabled=mode!="finishing",modifier=Modifier.fillMaxWidth().height(54.dp),
@@ -780,6 +831,7 @@ class MainActivity : ComponentActivity() {
                                     OutlinedButton(onClick={ draft=localFormat(draft); if(draftKind=="Авто") draftKind=classify(draft); rememberDraft() },enabled=draft.isNotBlank(),modifier=Modifier.weight(1f)) { Text("Упорядочить") }
                                     OutlinedButton(onClick={consentEntry=null;consent=true},enabled=draft.isNotBlank()&&!aiBusy,modifier=Modifier.weight(1f)) { Text(if(aiBusy) "Обработка…" else "ИИ") }
                                 }
+                                if(draft.isNotBlank()) OutlinedButton(onClick={reviewSplit()},modifier=Modifier.fillMaxWidth()){Text("Разделить на записи")}
                                 Button(onClick={saveDraft();expandedEntry=false},enabled=draft.isNotBlank(),modifier=Modifier.fillMaxWidth()) { Text("Сохранить") }
                                 if(draft.isBlank()) TextButton(onClick={expandedEntry=false}) { Text("Свернуть") }
                             }
@@ -790,12 +842,12 @@ class MainActivity : ComponentActivity() {
                 if(mode=="idle" && !expandedEntry && draft.isBlank()) {
                     item {
                         Text("Задачи в работе",style=MaterialTheme.typography.titleMedium)
-                        val tasks=notes.filter { it.kind=="Задачи" && !it.done }.take(3)
+                        val tasks=notes.filter { it.kind=="Задачи" && !it.done }.sortedWith(compareBy<Entry>{if(it.due>0)it.due else Long.MAX_VALUE}.thenBy{if(it.priority=="Высокий")0 else 1}).take(3)
                         if(tasks.isEmpty()) Text("Нет открытых задач.",style=MaterialTheme.typography.bodySmall)
                         tasks.forEach { n ->
                             Row(verticalAlignment=Alignment.CenterVertically) {
                                 Checkbox(checked=n.done,onCheckedChange={v->notes=notes.map{if(it.id==n.id)it.copy(done=v) else it};persist()})
-                                Text(n.text,Modifier.weight(1f),maxLines=2,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                                Column(Modifier.weight(1f)){Text(n.text,maxLines=2,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis);if(n.due>0)Text(dateTimeLabel(n.due)+" · "+n.priority,style=MaterialTheme.typography.labelSmall)}
                                 TextButton(onClick={edit=n}) { Text("›") }
                             }
                         }
@@ -824,6 +876,8 @@ class MainActivity : ComponentActivity() {
                     OutlinedTextField(value=query,onValueChange={query=it},label={Text("Поиск по тексту и проекту")},singleLine=true,modifier=Modifier.fillMaxWidth())
                     NamePicker("Проект",projectFilter,listOf("Все проекты")+projectNames,true) { projectFilter=it }
                     if(tab=="Расходы") {
+                        NamePicker("Период",period,listOf("Всё время","Сегодня","Неделя","Месяц","Период"),true){period=it}
+                        if(period=="Период") { Row { TextButton(onClick={pickDate(this@MainActivity,customStart){customStart=dateFloor(it);if(customEnd<customStart)customEnd=customStart}}){Text("С "+dateLabel(customStart))};TextButton(onClick={pickDate(this@MainActivity,customEnd){customEnd=dateFloor(it);if(customStart>customEnd)customStart=customEnd}}){Text("По "+dateLabel(customEnd))} } }
                         NamePicker("Категория",expenseFilter,listOf("Все категории")+expenseNames,true) { expenseFilter=it }
                         TextButton(onClick={manage="Категории расходов"}) { Text("Управление категориями") }
                         OutlinedButton(onClick={showReport=!showReport},modifier=Modifier.fillMaxWidth()) { Text(if(showReport) "К списку записей" else "Таблица расходов") }
@@ -836,6 +890,9 @@ class MainActivity : ComponentActivity() {
                     val confirmed=filtered.filter { it.currency.isNotBlank() && it.amount.toBigDecimalOrNull()?.signum()==1 }
                     val totals=confirmed.groupBy { it.project to it.currency }.entries.sortedWith(compareBy({it.key.first},{it.key.second}))
                     item {
+                        Text("Итого за период",style=MaterialTheme.typography.titleLarge)
+                        confirmed.groupBy{it.currency}.toSortedMap().forEach{(currency,rows)->val sum=rows.mapNotNull{it.amount.toBigDecimalOrNull()}.fold(java.math.BigDecimal.ZERO){a,b->a+b}.stripTrailingZeros().toPlainString();Text(sum+" "+currency,style=MaterialTheme.typography.headlineSmall)}
+                        HorizontalDivider()
                         Text("Итого по проектам",style=MaterialTheme.typography.titleLarge)
                         if(totals.isEmpty()) Text("Нет подтверждённых сумм.")
                         totals.forEach { (key,rows) ->
@@ -885,6 +942,7 @@ class MainActivity : ComponentActivity() {
                             Text(n.text,style=MaterialTheme.typography.bodyLarge)
                             Text(SimpleDateFormat("dd.MM.yyyy HH:mm",Locale.getDefault()).format(Date(n.time)),style=MaterialTheme.typography.labelSmall)
                             if(n.kind=="Расходы") { Text(n.expenseCategory,style=MaterialTheme.typography.labelMedium); Text(if(n.amount.isNotBlank()&&n.currency.isNotBlank()) n.amount+" "+n.currency else "Сумма и валюта требуют проверки") }
+                            if(n.kind=="Задачи") { Text(n.priority+if(n.due>0) " · "+dateTimeLabel(n.due) else "",style=MaterialTheme.typography.labelMedium,color=if(n.due>0&&n.due<System.currentTimeMillis()&&!n.done)MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant);if(n.reminder)Text("Напоминание включено",style=MaterialTheme.typography.labelSmall) }
                             if(n.kind=="Задачи") Row(verticalAlignment=Alignment.CenterVertically) {
                                 Checkbox(checked=n.done,onCheckedChange={v->notes=notes.map{if(it.id==n.id) it.copy(done=v) else it};persist()})
                                 Text(if(n.done) "Выполнено" else "В работе")
@@ -918,6 +976,7 @@ class MainActivity : ComponentActivity() {
                         val intent=Intent(Intent.ACTION_SEND).apply{type="text/plain";putExtra(Intent.EXTRA_TEXT,n.text)}
                         startActivity(Intent.createChooser(intent,"Отправить запись"));noteActions=null
                     }) { Text("Поделиться") }
+                    if(n.audio.isBlank()) TextButton(onClick={reviewSplit(n);noteActions=null}){Text("Разделить на записи")}
                     TextButton(onClick={speakText(n.text);noteActions=null}) { Text("Озвучить текст") }
                     TextButton(onClick={tts?.stop();noteActions=null}) { Text("Остановить озвучивание") }
                     TextButton(onClick={exportNote=n;noteActions=null;textExport.launch("TT-note.txt")}) { Text("Экспорт текста") }
@@ -979,6 +1038,7 @@ class MainActivity : ComponentActivity() {
                     }
                     "Онлайн ИИ" -> {
                 Text("Онлайн ИИ",style=MaterialTheme.typography.titleMedium)
+                Text("Вход через ChatGPT пока не подключён. Доступны локальные функции и отдельный API.",style=MaterialTheme.typography.bodySmall)
                 TextButton(onClick={try{startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("https://platform.openai.com/api-keys")))}catch(_:Exception){message="Не удалось открыть браузер."}}){Text("Получить API-ключ OpenAI")}
                 Text("Выбери провайдера. Для личного тестирования нужен отдельный API-ключ; подписка ChatGPT не включает API. Ключ хранится только до закрытия приложения.",style=MaterialTheme.typography.bodySmall)
                 OutlinedButton(onClick={aiUrl="https://api.openai.com/v1/chat/completions";aiModel="gpt-4.1-mini";aiCheck="";advancedAi=false},modifier=Modifier.fillMaxWidth(),enabled=!checkingAi) { Text("Настроить OpenAI") }
@@ -1043,8 +1103,14 @@ class MainActivity : ComponentActivity() {
                 aiResult=null
             }){Text("Применить")}},dismissButton={TextButton(onClick={aiResult=null}){Text("Отмена")}})
         }
+        splitReview?.let { rows ->
+            AlertDialog(onDismissRequest={splitReview=null},title={Text("Проверить разделение")},text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
+                Text("Локальная разбивка по предложениям и явным разделам. Проверь каждую запись; исходный текст не удаляется из сохранённой заметки.")
+                rows.forEachIndexed{index,n->OutlinedTextField(value=n.text,onValueChange={v->splitReview=rows.mapIndexed{i,e->if(i==index)e.copy(text=v)else e}},label={Text("Запись "+(index+1))});CategoryPicker(n.kind,false,true){v->splitReview=rows.mapIndexed{i,e->if(i==index)e.copy(kind=v)else e}};HorizontalDivider()}
+            }},confirmButton={TextButton(enabled=rows.isNotEmpty()&&rows.all{it.text.isNotBlank()},onClick={if(splitSourceId!=null||draft==splitOriginal){notes=rows+notes;if(splitSourceId==null){draft="";draftKind="Авто";rememberDraft();expandedEntry=false};persist();message="Сохранено записей: "+rows.size}else message="Черновик изменился. Разделение не применено.";splitReview=null}){Text("Сохранить записи")}},dismissButton={TextButton(onClick={splitReview=null}){Text("Отмена")}})
+        }
         edit?.let { original ->
-            EditDialog(original,projectNames,expenseNames,defaultCurrency,onClose={edit=null},onSave={updated->notes=notes.map{if(it.id==updated.id)updated else it};persist();edit=null})
+            EditDialog(original,projectNames,expenseNames,defaultCurrency,onClose={edit=null},onSave={updated->notes=notes.map{if(it.id==updated.id)updated else it};persist();edit=null;if(updated.reminder&&android.os.Build.VERSION.SDK_INT>=33&&ContextCompat.checkSelfPermission(this@MainActivity,"android.permission.POST_NOTIFICATIONS")!=PackageManager.PERMISSION_GRANTED)notifications.launch("android.permission.POST_NOTIFICATIONS")})
         }
         remove?.let { n ->
             AlertDialog(onDismissRequest={remove=null},title={Text("Удалить запись?")},text={Text("Запись исчезнет из блокнота. Ранее сделанные резервные копии не изменятся, кроме файла автокопирования.")},confirmButton={TextButton(onClick={notes=notes.filter{it.id!=n.id};persist();remove=null}){Text("Удалить")}},dismissButton={TextButton(onClick={remove=null}){Text("Отмена")}})
@@ -1115,7 +1181,7 @@ private fun SummaryCard(label:String,value:String,modifier:Modifier=Modifier,ena
     OutlinedCard(onClick=onClick,modifier=modifier,enabled=enabled,shape=RoundedCornerShape(16.dp)) {
         Column(Modifier.fillMaxWidth().padding(12.dp)) {
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
-                Text(menuSymbol(label)+"  "+label,style=MaterialTheme.typography.titleSmall)
+                Row(verticalAlignment=Alignment.CenterVertically){Text(menuSymbol(label),color=sectionColor(label,MaterialTheme.colorScheme.background.red<0.5f),fontSize=22.sp,fontWeight=FontWeight.Bold);Spacer(Modifier.width(6.dp));Text(label,style=MaterialTheme.typography.titleSmall)}
                 Text("›",color=MaterialTheme.colorScheme.primary)
             }
             Text(value,style=MaterialTheme.typography.headlineSmall)
@@ -1139,6 +1205,10 @@ private fun EditDialog(entry:Entry,projects:List<String>,expenseCategories:List<
     var category by remember(entry.id){mutableStateOf(entry.kind)}
     var project by remember(entry.id){mutableStateOf(entry.project)}
     var expenseCategory by remember(entry.id){mutableStateOf(entry.expenseCategory)}
+    var due by remember(entry.id){mutableStateOf(entry.due)}
+    var priority by remember(entry.id){mutableStateOf(entry.priority)}
+    var reminder by remember(entry.id){mutableStateOf(entry.reminder)}
+    val ctx=androidx.compose.ui.platform.LocalContext.current
     val suggestion=remember(entry.id){suggestExpense(entry.text,defaultCurrency)}
     var amount by remember(entry.id){mutableStateOf(entry.amount.ifBlank{suggestion.first})}
     var currency by remember(entry.id){mutableStateOf(entry.currency.ifBlank{suggestion.second.ifBlank{defaultCurrency.takeIf{it in currencies}.orEmpty()}})}
@@ -1148,6 +1218,11 @@ private fun EditDialog(entry:Entry,projects:List<String>,expenseCategories:List<
             OutlinedTextField(value=text,onValueChange={text=it},label={Text("Текст")},minLines=3)
             CategoryPicker(category,false,true){category=it}
             NamePicker("Проект",project,(projects+project).distinct(),true){project=it}
+            if(category=="Задачи") {
+                NamePicker("Приоритет",priority,listOf("Низкий","Обычный","Высокий"),true){priority=it}
+                OutlinedButton(onClick={pickDate(ctx,if(due>0)due else System.currentTimeMillis()){day->val cal=java.util.Calendar.getInstance().apply{timeInMillis=day};android.app.TimePickerDialog(ctx,{_,h,m->cal.set(java.util.Calendar.HOUR_OF_DAY,h);cal.set(java.util.Calendar.MINUTE,m);cal.set(java.util.Calendar.SECOND,0);cal.set(java.util.Calendar.MILLISECOND,0);due=cal.timeInMillis},9,0,true).show()}},modifier=Modifier.fillMaxWidth()){Text(if(due>0)dateTimeLabel(due) else "Установить срок")}
+                if(due>0){TextButton(onClick={due=0L;reminder=false}){Text("Убрать срок")};Row(verticalAlignment=Alignment.CenterVertically){Checkbox(checked=reminder,onCheckedChange={reminder=it});Text("Напомнить в срок (возможна задержка Android)")}}
+            }
             if(category=="Расходы") {
                 NamePicker("Категория",expenseCategory,(expenseCategories+expenseCategory).distinct(),true){expenseCategory=it}
                 OutlinedTextField(value=amount,onValueChange={amount=it},label={Text("Сумма")},singleLine=true)
@@ -1157,7 +1232,7 @@ private fun EditDialog(entry:Entry,projects:List<String>,expenseCategories:List<
                 Text("Проверь предложенные сумму и валюту перед сохранением. Оставь сумму пустой, если данных недостаточно.",style=MaterialTheme.typography.bodySmall)
             }
         }
-    },confirmButton={TextButton(enabled=valid&&text.isNotBlank(),onClick={onSave(entry.copy(text=text.trim(),kind=category,project=project.trim().ifBlank{"Личное"},amount=if(category=="Расходы")amount.replace(',','.').trim() else "",currency=if(category=="Расходы" && amount.isNotBlank())currency.trim().uppercase(Locale.ROOT) else "",expenseCategory=if(category=="Расходы")expenseCategory else "Без категории"))}){Text("Сохранить")}},dismissButton={TextButton(onClick=onClose){Text("Отмена")}})
+    },confirmButton={TextButton(enabled=valid&&text.isNotBlank(),onClick={onSave(entry.copy(text=text.trim(),kind=category,project=project.trim().ifBlank{"Личное"},amount=if(category=="Расходы")amount.replace(',','.').trim() else "",currency=if(category=="Расходы" && amount.isNotBlank())currency.trim().uppercase(Locale.ROOT) else "",expenseCategory=if(category=="Расходы")expenseCategory else "Без категории",due=if(category=="Задачи")due else 0L,priority=if(category=="Задачи")priority else "Обычный",reminder=category=="Задачи"&&due>0&&reminder))}){Text("Сохранить")}},dismissButton={TextButton(onClick=onClose){Text("Отмена")}})
 }
 
 
@@ -1190,6 +1265,26 @@ private fun CompactMenuRow(label:String,selected:Boolean,onClick:()->Unit) {
     TextButton(onClick=onClick,modifier=Modifier.fillMaxWidth().height(43.dp),shape=RoundedCornerShape(10.dp),
         colors=ButtonDefaults.textButtonColors(containerColor=if(selected)MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,contentColor=MaterialTheme.colorScheme.onSurface),
         contentPadding=PaddingValues(horizontal=10.dp,vertical=0.dp)) {
-        Text(menuSymbol(label),modifier=Modifier.width(30.dp),fontSize=20.sp);Text(label,Modifier.weight(1f),style=MaterialTheme.typography.bodyMedium)
+        Text(menuSymbol(label),modifier=Modifier.width(30.dp),fontSize=20.sp,color=sectionColor(label,MaterialTheme.colorScheme.background.red<0.5f));Text(label,Modifier.weight(1f),style=MaterialTheme.typography.bodyMedium)
+    }
+}
+
+private fun pickDate(context:Context,initial:Long,onPick:(Long)->Unit) {
+    val cal=java.util.Calendar.getInstance().apply{timeInMillis=initial}
+    android.app.DatePickerDialog(context,{_,y,m,d->cal.set(y,m,d);onPick(cal.timeInMillis)},cal.get(java.util.Calendar.YEAR),cal.get(java.util.Calendar.MONTH),cal.get(java.util.Calendar.DAY_OF_MONTH)).show()
+}
+
+class ReminderReceiver:android.content.BroadcastReceiver() {
+    override fun onReceive(context:Context,intent:Intent) {
+        val id=intent.getStringExtra("id")?:return
+        val prefs=context.getSharedPreferences("tt_notebook",Context.MODE_PRIVATE)
+        val n=try{decodeNotes(prefs.getString("notes_v2","[]")?:"[]").firstOrNull{it.id==id}}catch(_:Exception){null}?:return
+        if(n.done||!n.reminder||n.kind!="Задачи"||n.due>System.currentTimeMillis())return
+        if(android.os.Build.VERSION.SDK_INT>=33&&ContextCompat.checkSelfPermission(context,"android.permission.POST_NOTIFICATIONS")!=PackageManager.PERMISSION_GRANTED)return
+        val manager=context.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+        if(android.os.Build.VERSION.SDK_INT>=26)manager.createNotificationChannel(android.app.NotificationChannel("tt_tasks","Напоминания о задачах",android.app.NotificationManager.IMPORTANCE_DEFAULT))
+        val open=android.app.PendingIntent.getActivity(context,0,Intent(context,MainActivity::class.java),android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT)
+        val notification=androidx.core.app.NotificationCompat.Builder(context,"tt_tasks").setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle("Задача · "+n.project).setContentText(n.text.take(180)).setStyle(androidx.core.app.NotificationCompat.BigTextStyle().bigText(n.text)).setContentIntent(open).setAutoCancel(true).setPriority(androidx.core.app.NotificationCompat.PRIORITY_DEFAULT).build()
+        manager.notify(id.hashCode(),notification)
     }
 }
