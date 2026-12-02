@@ -21,6 +21,12 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.background
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.res.painterResource
@@ -576,8 +582,8 @@ class MainActivity : ComponentActivity() {
         Scaffold(topBar={ TopAppBar(title={ Column { Text("AI Nottebook"); Text(if(tab=="Главная") "Умный блокнот · 0.5" else tab,style=MaterialTheme.typography.labelSmall) } },
             navigationIcon={ if(tab!="Главная") TextButton(onClick={openSection("Главная")}) { Text("‹") } },
             actions={
-                TextButton(onClick={ openSection("Поиск") },enabled=mode=="idle") { Text("Поиск") }
-                TextButton(onClick={ settings=true },enabled=mode=="idle") { Text("Настройки") }
+                IconButton(onClick={ openSection("Поиск") },enabled=mode=="idle") { ToolbarSymbol(false) }
+                IconButton(onClick={ settings=true },enabled=mode=="idle") { ToolbarSymbol(true) }
             }) },
             bottomBar={
                 Surface(shadowElevation=4.dp) {
@@ -924,4 +930,29 @@ private fun EditDialog(entry:Entry,projects:List<String>,expenseCategories:List<
             }
         }
     },confirmButton={TextButton(enabled=valid&&text.isNotBlank(),onClick={onSave(entry.copy(text=text.trim(),kind=category,project=project.trim().ifBlank{"Личное"},amount=if(category=="Расходы")amount.replace(',','.').trim() else "",currency=if(category=="Расходы" && amount.isNotBlank())currency.trim().uppercase(Locale.ROOT) else "",expenseCategory=if(category=="Расходы")expenseCategory else "Без категории"))}){Text("Сохранить")}},dismissButton={TextButton(onClick=onClose){Text("Отмена")}})
+}
+
+
+@Composable
+private fun ToolbarSymbol(settings: Boolean) {
+    val color = LocalContentColor.current
+    Canvas(Modifier.size(24.dp).semantics { contentDescription = if(settings) "Настройки" else "Поиск" }) {
+        val u = size.minDimension / 24f
+        if(!settings) {
+            drawCircle(color, radius = 6.5f*u, center = Offset(10f*u,10f*u), style = Stroke(2f*u))
+            drawLine(color, start = Offset(15f*u,15f*u), end = Offset(21f*u,21f*u), strokeWidth = 2f*u, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+        } else {
+            val outline = Path()
+            for(i in 0 until 40) {
+                val angle = (i.toDouble()/40.0)*2.0*Math.PI - Math.PI/2.0
+                val radius = if(i%5==1 || i%5==2) 10f*u else 7.9f*u
+                val x = center.x + radius*kotlin.math.cos(angle).toFloat()
+                val y = center.y + radius*kotlin.math.sin(angle).toFloat()
+                if(i==0) outline.moveTo(x,y) else outline.lineTo(x,y)
+            }
+            outline.close()
+            drawPath(outline,color,style=Stroke(1.8f*u))
+            drawCircle(color,radius=3.3f*u,style=Stroke(1.8f*u))
+        }
+    }
 }
