@@ -45,18 +45,85 @@ class GarminHealthActivity : ComponentActivity() {
     private lateinit var modelStatus: TextView
     private lateinit var modelSetting: TextView
     private val navItems = mutableListOf<Triple<LinearLayout,ImageView,TextView>>()
+    private enum class Provider(val title:String,val pkg:String) {
+        GARMIN("Garmin","com.garmin.android.apps.connectmobile"),
+        WHOOP("WHOOP","com.whoop.android")
+    }
+    private data class SourceResult(val days:List<Day>,val models:List<String>,val errors:List<String>)
+    private var provider=Provider.GARMIN
+    private val sourceResults=mutableMapOf<Provider,SourceResult>()
+    private val providerButtons=mutableMapOf<Provider,Button>()
+    private lateinit var comparison: LinearLayout
+    private lateinit var sourceStatus: TextView
     private var detectedModels = emptyList<String>()
+    private fun manualKey()="manual_model_"+provider.name
+    private fun selectProvider(p:Provider) {
+        provider=p
+        localSettings.edit().putString("provider",p.name).apply()
+        providerButtons.forEach { (key,btn) ->
+            btn.backgroundTintList=android.content.res.ColorStateList.valueOf(if(key==p) teal else panel)
+            btn.setTextColor(if(key==p) bg else ink)
+            btn.isSelected=key==p
+        }
+        showProvider()
+    }
+    private fun hasData(d:Day)=d.steps!=null || d.pulse!=null || d.night!=null || d.resting!=null || d.oxygen!=null || d.hrv!=null
+    private fun showProvider() {
+        val result=sourceResults[provider]
+        detectedModels=result?.models.orEmpty()
+        updateModel()
+        snapshot=result?.days.orEmpty()
+        val count=snapshot.take(7).count(::hasData)
+        report.text=if(result==null) "Источник: "+provider.title+" · записи ещё не прочитаны."
+          else "Дни с данными: $count из 7.\nИсточник записей: "+provider.title+
+            (if(count==0) "\nНет записей. Проверь синхронизацию в Health Connect." else "")+
+            (if(result.errors.isEmpty()) "" else "\nНе удалось прочитать: "+result.errors.joinToString())
+        sourceStatus.text=Provider.values().joinToString("   ·   ") { p ->
+            p.title+": "+(sourceResults[p]?.let{r-> r.days.take(7).count(::hasData).toString()+"/7 дней"} ?: "не прочитан")
+        }
+        render(snapshot)
+        renderComparison()
+    }
+    private fun renderComparison() {
+        comparison.removeAllViews()
+        val c=card()
+        comparison.addView(c)
+        c.addView(label("Garmin / WHOOP",19f,ink,true))
+        c.addView(label("Сравнение за 7 полных дней, только по совпадающим датам. Записи источников не суммируются.",13f,muted))
+        val g=sourceResults[Provider.GARMIN]?.days?.take(7).orEmpty().associateBy{it.date}
+        val w=sourceResults[Provider.WHOOP]?.days?.take(7).orEmpty().associateBy{it.date}
+        fun compare(name:String,unit:String,metric:(Day)->Long?) {
+            val pairs=g.keys.intersect(w.keys).mapNotNull{date->
+                val x=g[date]?.let(metric); val y=w[date]?.let(metric)
+                if(x!=null && y!=null) x to y else null
+            }
+            c.addView(label(name,15f,ink,true).apply{setPadding(0,dp(14),0,dp(2))})
+            if(pairs.isEmpty()) { c.addView(label("Нет совпадающих данных",13f,muted));return }
+            val row=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL}
+            listOf("Garmin" to pairs.map{it.first}.average(),"WHOOP" to pairs.map{it.second}.average()).forEach{(n,v)->
+                val col=column()
+                col.addView(label(n,12f,muted));col.addView(label(display(v,unit),19f,teal,true))
+                row.addView(col,LinearLayout.LayoutParams(0,-2,1f))
+            }
+            c.addView(row);c.addView(label("Совпадающих дней: "+pairs.size+"/7",12f,muted))
+        }
+        compare("Сон по фазам","мин"){it.night?.asleep}
+        compare("Пульс покоя","уд/мин"){it.resting}
+        compare("Шаги","шагов"){it.steps}
+        compare("SpO₂","%"){it.oxygen}
+        compare("HRV (RMSSD)","мс"){it.hrv}
+    }
     private val localSettings by lazy { getSharedPreferences("garmin_ui",MODE_PRIVATE) }
     private fun updateModel() {
-        val manual = localSettings.getString("manual_model","").orEmpty().trim()
+        val manual = localSettings.getString(manualKey(),"").orEmpty().trim()
         val title = when {
             detectedModels.size == 1 -> detectedModels.first()
-            detectedModels.size > 1 -> "Несколько устройств Garmin"
+            detectedModels.size > 1 -> "Несколько устройств "+provider.title
             manual.isNotBlank() -> manual
-            else -> "Устройство Garmin"
+            else -> "Устройство "+provider.title
         }
         val status = when {
-            detectedModels.size == 1 -> "Модель из метаданных записей Garmin"
+            detectedModels.size == 1 -> "Модель из метаданных записей "+provider.title
             detectedModels.size > 1 -> "Модели в записях: "+detectedModels.joinToString()
             manual.isNotBlank() -> "Модель указана вручную"
             else -> "Модель не передана · можно указать в настройках"
@@ -67,33 +134,35 @@ class GarminHealthActivity : ComponentActivity() {
     }
     private fun editModel() {
         val input=EditText(this).apply {
-            hint="Например, Garmin MARQ Gen 2"
+            hint=if(provider==Provider.GARMIN) "Например, Garmin MARQ Gen 2" else "Например, WHOOP 5.0"
             setSingleLine(true)
             filters=arrayOf(android.text.InputFilter.LengthFilter(80))
-            setText(localSettings.getString("manual_model",""))
+            setText(localSettings.getString(manualKey(),""))
         }
         android.app.AlertDialog.Builder(this).setTitle("Модель часов")
-            .setMessage("Используется, только если Garmin не передал модель устройства.")
+            .setMessage("Используется, только если источник не передал модель устройства.")
             .setView(input)
             .setNegativeButton("Отмена",null)
-            .setNeutralButton("Сбросить"){_,_->localSettings.edit().remove("manual_model").apply();updateModel()}
-            .setPositiveButton("Сохранить"){_,_->localSettings.edit().putString("manual_model",input.text.toString().trim()).apply();updateModel()}
+            .setNeutralButton("Сбросить"){_,_->localSettings.edit().remove(manualKey()).apply();updateModel()}
+            .setPositiveButton("Сохранить"){_,_->localSettings.edit().putString(manualKey(),input.text.toString().trim()).apply();updateModel()}
             .show()
     }
-    private fun modelFrom(record: Record): String? {
+    private fun modelFrom(record: Record, p:Provider): String? {
         val device=record.metadata.device ?: return null
-        if(device.type != androidx.health.connect.client.records.metadata.Device.TYPE_WATCH) return null
+        if(p==Provider.GARMIN && device.type != androidx.health.connect.client.records.metadata.Device.TYPE_WATCH) return null
         val model=device.model?.trim()?.takeIf{it.isNotBlank()} ?: return null
         if(model.equals("unknown",true) || model.equals("watch",true) || model.equals("garmin",true)) return null
         val manufacturer=device.manufacturer?.trim().orEmpty()
-        if(manufacturer.isNotBlank() && !manufacturer.contains("Garmin",true)) return null
-        return if(model.startsWith("Garmin",true)) model else "Garmin "+model
+        if(manufacturer.isNotBlank() && !manufacturer.contains(p.title,true)) return null
+        if(model.equals(p.title,true)) return null
+        if(p==Provider.WHOOP && manufacturer.isBlank() && !model.contains("WHOOP",true)) return null
+        return if(model.startsWith(p.title,true)) model else p.title+" "+model
     }
     private var selected = 0
     private var periodDays = 7
     private var snapshot = emptyList<Day>()
     private var exportText = ""
-    private val source = setOf(DataOrigin("com.garmin.android.apps.connectmobile"))
+    private fun source(p:Provider)=setOf(DataOrigin(p.pkg))
     private fun navigate(index: Int) {
         selected = index
         listOf(overview,trends,insights,settings).forEachIndexed { i,v ->
@@ -109,12 +178,12 @@ class GarminHealthActivity : ComponentActivity() {
         }
         scroll.scrollTo(0,0)
     }
-    private suspend fun <T: Record> readAll(client: HealthConnectClient, type: KClass<T>, from: Instant, to: Instant): List<T> {
+    private suspend fun <T: Record> readAll(client: HealthConnectClient, type: KClass<T>, from: Instant, to: Instant, p:Provider): List<T> {
         val records = mutableListOf<T>()
         var token: String? = null
         do {
             val response = client.readRecords(ReadRecordsRequest(recordType=type,
-                timeRangeFilter=TimeRangeFilter.between(from,to),dataOriginFilter=source,pageToken=token))
+                timeRangeFilter=TimeRangeFilter.between(from,to),dataOriginFilter=source(p),pageToken=token))
             records.addAll(response.records)
             token = response.pageToken
         } while(token != null)
@@ -241,11 +310,21 @@ class GarminHealthActivity : ComponentActivity() {
         val root = column().apply { setBackgroundColor(bg); fitsSystemWindows = true }
         scroll = ScrollView(this).apply { isFillViewport = true }
         val layout = column().apply { setPadding(dp(20),dp(16),dp(20),dp(24)) }
-        layout.addView(label("AI GARMIN HEALTH",14f,teal,true))
+        provider=Provider.values().firstOrNull{it.name==localSettings.getString("provider","GARMIN")} ?: Provider.GARMIN
+        layout.addView(label("AI HEALTH",16f,teal,true))
         modelTitle=label("Устройство Garmin",29f,ink,true)
         layout.addView(modelTitle)
-        modelStatus=label("Определяем модель по данным Garmin",12f,muted)
+        modelStatus=label("Определяем модель по метаданным источника",12f,muted)
         layout.addView(modelStatus)
+        val providers=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;setPadding(0,dp(10),0,dp(4))}
+        Provider.values().forEach{p->
+            val button=action(p.title,p==provider){selectProvider(p)}
+            providerButtons[p]=button
+            providers.addView(button,LinearLayout.LayoutParams(0,-2,1f).apply{marginEnd=dp(4)})
+        }
+        layout.addView(providers)
+        sourceStatus=label("Источники ещё не прочитаны",12f,muted)
+        layout.addView(sourceStatus)
         period = label("Последние 7 полных дней",14f,muted).apply { setPadding(0,dp(8),0,dp(8)) }
         layout.addView(period)
         overview = column(); trends = column(); insights = column(); settings = column()
@@ -265,6 +344,7 @@ class GarminHealthActivity : ComponentActivity() {
             ranges.addView(action("$n дней",false) { periodDays=n; render(snapshot) },LinearLayout.LayoutParams(0,-2,1f))
         }
         trends.addView(ranges)
+        comparison=column(); trends.addView(comparison)
         charts = column(); trends.addView(charts)
         insights.addView(label("Отчёт для ИИ",24f,ink,true))
         insightText = label("Сначала загрузи данные.",15f,muted).apply { setTextIsSelectable(true) }
@@ -295,7 +375,8 @@ class GarminHealthActivity : ComponentActivity() {
         })
         settings.addView(action("Обновить данные",false) { navigate(0); load() })
         settings.addView(action("Конфиденциальность",false) { startActivity(Intent(this,HealthPrivacyActivity::class.java)) })
-        settings.addView(label("Body Battery и стресс: источник пока не подключён. HRV, SpO₂ и пульс покоя отображаются только при наличии записей Garmin. Нет автоматической передачи отчётов в ИИ.",14f,muted))
+        settings.addView(label("Garmin: в Garmin Connect включи Health Connect. WHOOP: в WHOOP открой настройки интеграций и включи Health Connect. Разреши запись данных обоим приложениям. AI Health читает их раздельно. Источник записи не подтверждает прямое подключение к браслету.",14f,muted))
+        settings.addView(label("WHOOP Recovery и Strain, Garmin Body Battery и стресс пока недоступны. HRV и SpO₂ — только при наличии записей. Нет автоматической передачи отчётов в ИИ.",14f,muted))
         scroll.addView(layout); root.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
         val nav = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(dp(8),dp(8),dp(8),dp(8)); setBackgroundColor(panel) }
         val icons=listOf(R.drawable.ic_health_overview,R.drawable.ic_health_chart,R.drawable.ic_health_ai,R.drawable.ic_health_settings)
@@ -324,13 +405,14 @@ class GarminHealthActivity : ComponentActivity() {
         root.addView(nav)
         setContentView(root)
         navigate(0)
+        selectProvider(provider)
         load()
     }
 
     private fun render(days: List<Day>) {
         summary.removeAllViews(); charts.removeAllViews()
         exportText = ""; share.isEnabled=false
-        if(days.isEmpty()) return
+        if(days.isEmpty()) { insightText.text="Нет записей для отчёта."; return }
         val visible = days.take(periodDays)
         val fmt=DateTimeFormatter.ofPattern("dd.MM.yyyy")
         period.text = visible.last().date.format(fmt)+" — "+visible.first().date.format(fmt)+" · $periodDays дней"
@@ -343,7 +425,7 @@ class GarminHealthActivity : ComponentActivity() {
         addSummary("Сон · "+date,v(n?.asleep,"мин"),if(n==null) "Нет записи основной сессии" else "Основная сессия по дате окончания · "+v(n.duration,"мин")+"; сон по размеченным фазам",purple)
         if(n!=null) addSummary("Фазы сна","Глубокий "+v(n.deep,"мин"),"Лёгкий "+v(n.light,"мин")+" · REM "+v(n.rem,"мин")+" · бодрствование "+v(n.awake,"мин"),purple)
         addSummary("Средний пульс · "+date,v(last.pulse,"уд/мин"),"Среднее за сутки, не пульс покоя",red)
-        addSummary("Пульс покоя",v(last.resting,"уд/мин"),"Отдельная запись Garmin",red)
+        addSummary("Пульс покоя",v(last.resting,"уд/мин"),"Отдельная запись "+provider.title,red)
         addSummary("Активность",v(last.steps,"шагов"),"Шаги за сутки",teal)
         addSummary("SpO₂",v(last.oxygen,"%"),"Среднее доступных измерений за сутки",teal)
         addSummary("HRV (RMSSD)",v(last.hrv,"мс"),"Среднее доступных измерений за сутки",teal)
@@ -360,12 +442,12 @@ class GarminHealthActivity : ComponentActivity() {
             val nums=week.mapNotNull(metric)
             return if(nums.isEmpty()) "нет данных" else display(nums.average(),unit)+" (дней "+nums.size+"/7)"
         }
-        val description="Отчёт Garmin: "+week.last().date.format(fmt)+" — "+week.first().date.format(fmt)+
+        val description="Отчёт "+provider.title+": "+week.last().date.format(fmt)+" — "+week.first().date.format(fmt)+
             "\nСон по фазам: "+avg({it.night?.asleep},"мин")+"\nШаги: "+avg({it.steps},"шагов")+
             "\nСредний пульс: "+avg({it.pulse},"уд/мин")+"\nПульс покоя: "+avg({it.resting},"уд/мин")+
             "\nSpO₂: "+avg({it.oxygen},"%")+"\nHRV RMSSD: "+avg({it.hrv},"мс")
         insightText.text=description+"\n\nЛокальная сводка, не ответ ИИ. Для анализа можно вручную поделиться отчётом."
-        exportText="Проанализируй динамику этих данных Garmin. Учитывай пропуски и ограничения носимых датчиков; не ставь диагнозы.\n"+description+
+        exportText="Проанализируй динамику данных выбранного источника. Учитывай пропуски и ограничения носимых датчиков; не ставь диагнозы.\n"+description+
             "\nДетализация:\n"+week.reversed().joinToString("\n"){d-> d.date.format(fmt)+": шаги "+v(d.steps,"шагов")+", пульс "+v(d.pulse,"уд/мин")+", пульс покоя "+v(d.resting,"уд/мин")+", сон по фазам "+v(d.night?.asleep,"мин")+", SpO₂ "+v(d.oxygen,"%")+", HRV "+v(d.hrv,"мс")}
         share.isEnabled=true
     }
@@ -374,7 +456,9 @@ class GarminHealthActivity : ComponentActivity() {
         if (!::report.isInitialized || !refresh.isEnabled) return
         refresh.isEnabled = false
         snapshot=emptyList(); render(snapshot); insightText.text="Загрузка…"
-        detectedModels=emptyList(); updateModel()
+        sourceResults.clear(); detectedModels=emptyList(); updateModel()
+        renderComparison()
+        sourceStatus.text="Чтение источников…"
         report.text = "Читаю данные..."
         scope.launch {
             try {
@@ -390,10 +474,11 @@ class GarminHealthActivity : ComponentActivity() {
                 val today=LocalDate.now(zone)
                 val from=today.minusDays(29).atStartOfDay(zone).toInstant()
                 val to=today.atStartOfDay(zone).toInstant()
+                for(p in Provider.values()) {
                 val errors=mutableListOf<String>()
                 suspend fun <T: Record> optional(type:KClass<T>, name:String):List<T> {
                     if(!allowed(type)) return emptyList()
-                    return try { readAll(client,type,from,to) }
+                    return try { readAll(client,type,from,to,p) }
                     catch(e:CancellationException){throw e}
                     catch(e:Exception){errors.add(name);emptyList()}
                 }
@@ -409,22 +494,21 @@ class GarminHealthActivity : ComponentActivity() {
                 val hrv=hrvRecords.groupBy{it.time.atZone(zone).toLocalDate()}
                 val recentFrom=today.minusDays(7).atStartOfDay(zone).toInstant()
                 val models=linkedSetOf<String>()
-                fun collect(records:List<Record>) { records.mapNotNull(::modelFrom).forEach{models.add(it)} }
+                fun collect(records:List<Record>) { records.mapNotNull{modelFrom(it,p)}.forEach{models.add(it)} }
                 collect(sleepRecords.filter{it.endTime>=recentFrom})
                 collect(restRecords.filter{it.time>=recentFrom})
                 collect(spoRecords.filter{it.time>=recentFrom})
                 collect(hrvRecords.filter{it.time>=recentFrom})
                 suspend fun <T:Record> collectRecent(type:KClass<T>) {
                     if(!allowed(type)) return
-                    try { collect(readAll(client,type,recentFrom,to)) }
+                    try { collect(readAll(client,type,recentFrom,to,p)) }
                     catch(e:CancellationException){throw e}
                     catch(_:Exception){ /* Model discovery must not block health reports. */ }
                 }
                 // Read raw metadata in addition to aggregates, which contain no device model.
                 collectRecent(StepsRecord::class)
                 if(models.isEmpty()) collectRecent(HeartRateRecord::class)
-                detectedModels=models.toList().sorted()
-                updateModel()
+
                 val metrics=mutableSetOf<AggregateMetric<*>>()
                 if(allowed(StepsRecord::class)) metrics.add(StepsRecord.COUNT_TOTAL)
                 if(allowed(HeartRateRecord::class)) metrics.add(HeartRateRecord.BPM_AVG)
@@ -432,17 +516,16 @@ class GarminHealthActivity : ComponentActivity() {
                 for(offset in 1L..28L) {
                     val day=today.minusDays(offset)
                     val result=if(metrics.isEmpty()) null else try {
-                        client.aggregate(AggregateRequest(metrics=metrics,timeRangeFilter=TimeRangeFilter.between(day.atStartOfDay(zone).toInstant(),day.plusDays(1).atStartOfDay(zone).toInstant()),dataOriginFilter=source))
+                        client.aggregate(AggregateRequest(metrics=metrics,timeRangeFilter=TimeRangeFilter.between(day.atStartOfDay(zone).toInstant(),day.plusDays(1).atStartOfDay(zone).toInstant()),dataOriginFilter=source(p)))
                     } catch(e:CancellationException){throw e} catch(e:Exception){if("шаги/пульс" !in errors)errors.add("шаги/пульс");null}
                     days+=Day(day,result?.get(StepsRecord.COUNT_TOTAL),result?.get(HeartRateRecord.BPM_AVG),nights[day],
                         rest[day]?.map{it.beatsPerMinute}?.average()?.let{kotlin.math.round(it).toLong()},
                         spo[day]?.map{it.percentage.value}?.average()?.let{kotlin.math.round(it).toLong()},
                         hrv[day]?.map{it.heartRateVariabilityMillis}?.average()?.let{kotlin.math.round(it).toLong()})
                 }
-                val count=days.take(7).count{it.steps!=null || it.pulse!=null || it.night!=null || it.resting!=null || it.oxygen!=null || it.hrv!=null}
-                report.text="Дни с данными: $count из 7.\nИсточник: Garmin Connect · прочитано сейчас."+
-                    if(errors.isEmpty()) "" else "\nНе удалось прочитать: "+errors.joinToString()
-                snapshot=days; render(days)
+                sourceResults[p]=SourceResult(days,models.toList().sorted(),errors.toList())
+                }
+                showProvider()
             } catch(e:CancellationException){throw e}
               catch(e:Exception){report.text="Ошибка чтения ("+e.javaClass.simpleName+"). Проверь разрешения."}
             finally{refresh.isEnabled=true; if(snapshot.isEmpty()) insightText.text="Нет данных для отчёта."}
@@ -458,7 +541,7 @@ class HealthPrivacyActivity : ComponentActivity() {
         val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32,32,32,32) }
         layout.addView(TextView(this).apply {
             textSize = 17f
-            text = "AI Garmin Health читает шаги, пульс, пульс покоя, сон, SpO₂ и HRV из Health Connect для отображения локального отчёта. Модуль не сохраняет эти сведения и не отправляет их автоматически. При выборе «Поделиться отчётом» данные передаются выбранному приложению только после подтверждения. Записи в Health Connect не создаются. Разрешения можно отозвать в системных настройках Health Connect."
+            text = "AI Health читает шаги, пульс, пульс покоя, сон, SpO₂ и HRV из Health Connect для отображения локального отчёта. Модуль не сохраняет эти сведения и не отправляет их автоматически. При выборе «Поделиться отчётом» данные передаются выбранному приложению только после подтверждения. Записи в Health Connect не создаются. Разрешения можно отозвать в системных настройках Health Connect."
         })
         layout.addView(Button(this).apply { text = "Закрыть"; setOnClickListener { finish() } })
         setContentView(layout)
