@@ -23,11 +23,11 @@ jobs:
       - name: Set AI Nottebook identity and version
         working-directory: project
         run: |
-          sed -i 's/applicationId = "com.tt.notebook"/applicationId = "com.tt.aigarminhealth.v11"/' app/build.gradle.kts
-          sed -i 's/versionCode = 1/versionCode = 2/; s/versionName = "0.1.0"/versionName = "1.1.0"/' app/build.gradle.kts
+          sed -i 's/applicationId = "com.tt.notebook"/applicationId = "com.tt.aigarminhealth.v12"/' app/build.gradle.kts
+          sed -i 's/versionCode = 1/versionCode = 3/; s/versionName = "0.1.0"/versionName = "1.2.0"/' app/build.gradle.kts
           sed -i 's/android:name="\.MainActivity"/android:name="com.tt.notebook.MainActivity"/' app/src/main/AndroidManifest.xml
           sed -i 's/TT Notebook/AI Nottebook/g' app/src/main/AndroidManifest.xml
-          grep -F 'applicationId = "com.tt.aigarminhealth.v11"' app/build.gradle.kts
+          grep -F 'applicationId = "com.tt.aigarminhealth.v12"' app/build.gradle.kts
       - name: Enable experimental local health module
         working-directory: project
         run: |
@@ -37,7 +37,7 @@ jobs:
           p = Path("app/build.gradle.kts")
           s = p.read_text()
           assert "dependencies {" in s
-          s = s.replace("dependencies {", 'dependencies {\n    implementation("androidx.health.connect:connect-client:1.1.0-alpha11")', 1)
+          s = s.replace("dependencies {", 'dependencies {\n    implementation("androidx.health.connect:connect-client:1.2.0-alpha11")', 1)
           p.write_text(s)
           p = Path("app/src/main/AndroidManifest.xml")
           ns = "http://schemas.android.com/apk/res/android"
@@ -47,7 +47,7 @@ jobs:
           a = lambda name: "{"+ns+"}"+name
           app = root.find("application")
           assert app is not None
-          app.set(a("label"), "AI Garmin Health 1.1")
+          app.set(a("label"), "AI Garmin Health 1.2")
           for permission in ("READ_STEPS", "READ_HEART_RATE", "READ_SLEEP", "READ_RESTING_HEART_RATE", "READ_OXYGEN_SATURATION", "READ_HEART_RATE_VARIABILITY"):
               root.insert(0, ET.Element("uses-permission", {a("name"): "android.permission.health."+permission}))
           queries = root.find("queries")
@@ -90,12 +90,12 @@ jobs:
           APK=project/app/build/outputs/apk/debug/app-debug.apk
           TOOLS=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
           "$TOOLS/aapt" dump badging "$APK" | tee apk-info.txt
-          grep -F "package: name='com.tt.aigarminhealth.v11' versionCode='2' versionName='1.1.0'" apk-info.txt
+          grep -F "package: name='com.tt.aigarminhealth.v12' versionCode='3' versionName='1.2.0'" apk-info.txt
           "$TOOLS/apksigner" verify --verbose "$APK"
           mkdir -p dist
-          cp "$APK" dist/AI-Garmin-Health-1.1.apk
+          cp "$APK" dist/AI-Garmin-Health-1.2.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: ai-garmin-health-1.1-apk
-          path: dist/AI-Garmin-Health-1.1.apk
+          name: ai-garmin-health-1.2-apk
+          path: dist/AI-Garmin-Health-1.2.apk
           if-no-files-found: error

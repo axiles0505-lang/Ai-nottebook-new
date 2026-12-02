@@ -41,6 +41,54 @@ class GarminHealthActivity : ComponentActivity() {
     private lateinit var insightText: TextView
     private lateinit var share: Button
     private lateinit var scroll: ScrollView
+    private lateinit var modelTitle: TextView
+    private lateinit var modelStatus: TextView
+    private lateinit var modelSetting: TextView
+    private val navItems = mutableListOf<Triple<LinearLayout,ImageView,TextView>>()
+    private var detectedModels = emptyList<String>()
+    private val localSettings by lazy { getSharedPreferences("garmin_ui",MODE_PRIVATE) }
+    private fun updateModel() {
+        val manual = localSettings.getString("manual_model","").orEmpty().trim()
+        val title = when {
+            detectedModels.size == 1 -> detectedModels.first()
+            detectedModels.size > 1 -> "Несколько устройств Garmin"
+            manual.isNotBlank() -> manual
+            else -> "Устройство Garmin"
+        }
+        val status = when {
+            detectedModels.size == 1 -> "Модель из метаданных записей Garmin"
+            detectedModels.size > 1 -> "Модели в записях: "+detectedModels.joinToString()
+            manual.isNotBlank() -> "Модель указана вручную"
+            else -> "Модель не передана · можно указать в настройках"
+        }
+        modelTitle.text=title
+        modelStatus.text=status
+        modelSetting.text=if(manual.isBlank()) "Ручная модель не указана." else "Ручная модель: "+manual+" (используется только при отсутствии автоопределения)"
+    }
+    private fun editModel() {
+        val input=EditText(this).apply {
+            hint="Например, Garmin MARQ Gen 2"
+            setSingleLine(true)
+            filters=arrayOf(android.text.InputFilter.LengthFilter(80))
+            setText(localSettings.getString("manual_model",""))
+        }
+        android.app.AlertDialog.Builder(this).setTitle("Модель часов")
+            .setMessage("Используется, только если Garmin не передал модель устройства.")
+            .setView(input)
+            .setNegativeButton("Отмена",null)
+            .setNeutralButton("Сбросить"){_,_->localSettings.edit().remove("manual_model").apply();updateModel()}
+            .setPositiveButton("Сохранить"){_,_->localSettings.edit().putString("manual_model",input.text.toString().trim()).apply();updateModel()}
+            .show()
+    }
+    private fun modelFrom(record: Record): String? {
+        val device=record.metadata.device ?: return null
+        if(device.type != androidx.health.connect.client.records.metadata.Device.TYPE_WATCH) return null
+        val model=device.model?.trim()?.takeIf{it.isNotBlank()} ?: return null
+        if(model.equals("unknown",true) || model.equals("watch",true) || model.equals("garmin",true)) return null
+        val manufacturer=device.manufacturer?.trim().orEmpty()
+        if(manufacturer.isNotBlank() && !manufacturer.contains("Garmin",true)) return null
+        return if(model.startsWith("Garmin",true)) model else "Garmin "+model
+    }
     private var selected = 0
     private var periodDays = 7
     private var snapshot = emptyList<Day>()
@@ -50,6 +98,14 @@ class GarminHealthActivity : ComponentActivity() {
         selected = index
         listOf(overview,trends,insights,settings).forEachIndexed { i,v ->
             v.visibility = if(i == index) android.view.View.VISIBLE else android.view.View.GONE
+        }
+        navItems.forEachIndexed { i,(tile,image,title) ->
+            val active=i==index
+            tile.background=rounded(if(active) android.graphics.Color.parseColor("#263F43") else panel,14)
+            tile.isSelected=active
+            image.setColorFilter(if(active) teal else muted)
+            title.setTextColor(if(active) teal else muted)
+            title.setTypeface(title.typeface,if(active) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
         }
         scroll.scrollTo(0,0)
     }
@@ -186,7 +242,10 @@ class GarminHealthActivity : ComponentActivity() {
         scroll = ScrollView(this).apply { isFillViewport = true }
         val layout = column().apply { setPadding(dp(20),dp(16),dp(20),dp(24)) }
         layout.addView(label("AI GARMIN HEALTH",14f,teal,true))
-        layout.addView(label("MARQ Gen 2",29f,ink,true))
+        modelTitle=label("Устройство Garmin",29f,ink,true)
+        layout.addView(modelTitle)
+        modelStatus=label("Определяем модель по данным Garmin",12f,muted)
+        layout.addView(modelStatus)
         period = label("Последние 7 полных дней",14f,muted).apply { setPadding(0,dp(8),0,dp(8)) }
         layout.addView(period)
         overview = column(); trends = column(); insights = column(); settings = column()
@@ -223,6 +282,13 @@ class GarminHealthActivity : ComponentActivity() {
         }.apply { isEnabled=false }
         insights.addView(share)
         settings.addView(label("Настройки",24f,ink,true))
+        val deviceCard=card()
+        deviceCard.addView(label("Модель устройства",18f,ink,true))
+        modelSetting=label("",14f,muted)
+        deviceCard.addView(modelSetting)
+        deviceCard.addView(action("Указать модель вручную",false){editModel()})
+        settings.addView(deviceCard)
+        updateModel()
         settings.addView(action("Разрешения Health Connect",true) {
             if(HealthConnectClient.getSdkStatus(this) == HealthConnectClient.SDK_AVAILABLE) request.launch(permissions)
             else report.text = "Health Connect недоступен."
@@ -231,10 +297,29 @@ class GarminHealthActivity : ComponentActivity() {
         settings.addView(action("Конфиденциальность",false) { startActivity(Intent(this,HealthPrivacyActivity::class.java)) })
         settings.addView(label("Body Battery и стресс: источник пока не подключён. HRV, SpO₂ и пульс покоя отображаются только при наличии записей Garmin. Нет автоматической передачи отчётов в ИИ.",14f,muted))
         scroll.addView(layout); root.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
-        val nav = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(dp(5),dp(3),dp(5),dp(3)); setBackgroundColor(panel) }
-        listOf("Обзор","Графики","Отчёт","Настройки").forEachIndexed { i,title ->
-            val btn = action(title,false) { navigate(i) }.apply { textSize=12f; minWidth=0; setPadding(dp(1),0,dp(1),0) }
-            nav.addView(btn,LinearLayout.LayoutParams(0,-2,1f))
+        val nav = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(dp(8),dp(8),dp(8),dp(8)); setBackgroundColor(panel) }
+        val icons=listOf(R.drawable.ic_health_overview,R.drawable.ic_health_chart,R.drawable.ic_health_ai,R.drawable.ic_health_settings)
+        listOf("Обзор","Динамика","AI анализ","Настройки").forEachIndexed { i,title ->
+            val tile=column().apply {
+                gravity=android.view.Gravity.CENTER
+                setPadding(dp(2),dp(8),dp(2),dp(8))
+                minimumHeight=dp(64); isClickable=true; isFocusable=true
+                contentDescription=title
+                setOnClickListener{navigate(i)}
+            }
+            val image=ImageView(this).apply {
+                setImageResource(icons[i])
+                importantForAccessibility=android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            val caption=label(title,11f,muted).apply {
+                gravity=android.view.Gravity.CENTER
+                maxLines=1
+                importantForAccessibility=android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            tile.addView(image,LinearLayout.LayoutParams(dp(24),dp(24)))
+            tile.addView(caption,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(5)})
+            navItems.add(Triple(tile,image,caption))
+            nav.addView(tile,LinearLayout.LayoutParams(0,-2,1f).apply{marginStart=dp(2);marginEnd=dp(2)})
         }
         root.addView(nav)
         setContentView(root)
@@ -289,6 +374,7 @@ class GarminHealthActivity : ComponentActivity() {
         if (!::report.isInitialized || !refresh.isEnabled) return
         refresh.isEnabled = false
         snapshot=emptyList(); render(snapshot); insightText.text="Загрузка…"
+        detectedModels=emptyList(); updateModel()
         report.text = "Читаю данные..."
         scope.launch {
             try {
@@ -311,12 +397,34 @@ class GarminHealthActivity : ComponentActivity() {
                     catch(e:CancellationException){throw e}
                     catch(e:Exception){errors.add(name);emptyList()}
                 }
-                val nights=optional(SleepSessionRecord::class,"сон").filter{it.endTime<=to}
+                val sleepRecords=optional(SleepSessionRecord::class,"сон")
+                val nights=sleepRecords.filter{it.endTime<=to}
                     .groupBy{it.endTime.atZone(zone).toLocalDate()}
                     .mapValues{(_,records)->night(records.maxByOrNull{Duration.between(it.startTime,it.endTime)}!!)}
-                val rest=optional(RestingHeartRateRecord::class,"пульс покоя").groupBy{it.time.atZone(zone).toLocalDate()}
-                val spo=optional(OxygenSaturationRecord::class,"SpO₂").groupBy{it.time.atZone(zone).toLocalDate()}
-                val hrv=optional(HeartRateVariabilityRmssdRecord::class,"HRV").groupBy{it.time.atZone(zone).toLocalDate()}
+                val restRecords=optional(RestingHeartRateRecord::class,"пульс покоя")
+                val spoRecords=optional(OxygenSaturationRecord::class,"SpO₂")
+                val hrvRecords=optional(HeartRateVariabilityRmssdRecord::class,"HRV")
+                val rest=restRecords.groupBy{it.time.atZone(zone).toLocalDate()}
+                val spo=spoRecords.groupBy{it.time.atZone(zone).toLocalDate()}
+                val hrv=hrvRecords.groupBy{it.time.atZone(zone).toLocalDate()}
+                val recentFrom=today.minusDays(7).atStartOfDay(zone).toInstant()
+                val models=linkedSetOf<String>()
+                fun collect(records:List<Record>) { records.mapNotNull(::modelFrom).forEach{models.add(it)} }
+                collect(sleepRecords.filter{it.endTime>=recentFrom})
+                collect(restRecords.filter{it.time>=recentFrom})
+                collect(spoRecords.filter{it.time>=recentFrom})
+                collect(hrvRecords.filter{it.time>=recentFrom})
+                suspend fun <T:Record> collectRecent(type:KClass<T>) {
+                    if(!allowed(type)) return
+                    try { collect(readAll(client,type,recentFrom,to)) }
+                    catch(e:CancellationException){throw e}
+                    catch(_:Exception){ /* Model discovery must not block health reports. */ }
+                }
+                // Read raw metadata in addition to aggregates, which contain no device model.
+                collectRecent(StepsRecord::class)
+                if(models.isEmpty()) collectRecent(HeartRateRecord::class)
+                detectedModels=models.toList().sorted()
+                updateModel()
                 val metrics=mutableSetOf<AggregateMetric<*>>()
                 if(allowed(StepsRecord::class)) metrics.add(StepsRecord.COUNT_TOTAL)
                 if(allowed(HeartRateRecord::class)) metrics.add(HeartRateRecord.BPM_AVG)
