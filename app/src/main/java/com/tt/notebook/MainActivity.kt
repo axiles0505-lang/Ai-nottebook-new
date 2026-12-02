@@ -64,6 +64,12 @@ import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
 private val kinds = listOf("Заметки", "Задачи", "Расходы", "Идеи")
+private val audioExtensions=setOf("m4a","mp3","wav","ogg","webm","mp4","mpeg","mpga")
+private val speechLanguages=linkedMapOf("Русский" to "ru-RU","English" to "en-US","Nederlands" to "nl-NL","Deutsch" to "de-DE","العربية" to "ar-SA","Türkçe" to "tr-TR","Français" to "fr-FR","Español" to "es-ES")
+private fun audioNameValid(name:String)=name.matches(Regex("[a-zA-Z0-9._-]+")) && name.substringAfterLast(".","").lowercase(Locale.ROOT) in audioExtensions
+private fun menuSymbol(label:String)=when(label) {
+    "Главная"->"⌂"; "Заметки"->"▤"; "Задачи"->"☑"; "Расходы"->"₽"; "Идеи"->"◇"; "Поиск"->"⌕"; "Аудиозаписи"->"♫"; "Импорт аудио"->"↓"; "Оформление"->"◐"; "Проекты и категории"->"▣"; "Валюта расходов"->"₽"; "Хранение"->"▥"; "Онлайн ИИ"->"✦"; "Язык и автозамены"->"А"; else->"›"
+}
 private val currencies = listOf("RUB","EUR","USD","AED","SAR","GBP","CHF","CNY","TRY","KZT","GEL","AMD","UZS","BYN","INR","JPY")
 private data class Entry(
     val id: String = UUID.randomUUID().toString(),
@@ -85,7 +91,7 @@ private data class Entry(
             j.optLong("time",System.currentTimeMillis()),j.optString("text"),
             j.optString("kind","Заметки").takeIf { it in kinds } ?: "Заметки",
             j.optString("project","Личное"),j.optString("amount"),j.optString("currency"),
-            j.optBoolean("done"),j.optString("audio").takeIf { it.matches(Regex("[a-zA-Z0-9._-]+")) && it.endsWith(".m4a") } ?: "", j.optString("expenseCategory","Без категории"))
+            j.optBoolean("done"),j.optString("audio").takeIf { audioNameValid(it) } ?: "", j.optString("expenseCategory","Без категории"))
     }
 }
 private fun encodeNotes(notes: List<Entry>) = JSONArray().apply { notes.forEach { put(it.json()) } }.toString()
@@ -102,9 +108,21 @@ private fun classify(text: String): String {
         else -> "Заметки"
     }
 }
-private fun suggestExpense(text:String):Pair<String,String> {
+private fun suggestExpense(text:String,defaultCurrency:String=""):Pair<String,String> {
     val r=Regex("""(?i)(?<![\d.,])(\d+(?:[.,]\d+)?)(?:\s*(тыс(?:яч[аи]?)?\.?|млн|миллион(?:а|ов)?))?\s*(₽|€|\$|£|руб(?:лей|ля|ль)?\.?|евро|доллар(?:а|ов)?|дирхам(?:а|ов)?|риал(?:а|ов)?|фунт(?:а|ов)?|франк(?:а|ов)?|юан(?:ь|я|ей)|лир(?:а|ы)?|тенге|лари|драм(?:а|ов)?|сум(?:а|ов)?|рупи(?:я|й|и)|иен(?:а|ы)?|RUB|EUR|USD|AED|SAR|GBP|CHF|CNY|TRY|KZT|GEL|AMD|UZS|BYN|INR|JPY)(?![\p{L}])""")
     val hits=r.findAll(text).toList()
+    if(hits.isEmpty()) {
+        if(defaultCurrency !in currencies || classify(text)!="Расходы") return "" to ""
+        val nums=Regex("""(?<![\d.,])(?:\d{1,3}(?:[ .\u00A0]\d{3})+|\d+)(?:[.,]\d{1,2})?(?:\s*(?:тыс(?:яч[аи]?)?\.?|млн))?(?![\d.,])""",RegexOption.IGNORE_CASE).findAll(text.trim().trimEnd('.')).toList()
+        if(nums.size!=1 || Regex("""\d{1,2}[./-]\d{1,2}[./-]\d{2,4}""").containsMatchIn(text))return "" to ""
+        val raw=nums[0].value.lowercase(Locale.ROOT)
+        val factor=when {raw.contains("тыс")->1000;raw.contains("млн")->1000000;else->1}
+        val token=raw.replace(Regex("""\s*(тыс(?:яч[аи]?)?\.?|млн)$"""),"").trim()
+        val normalized=token.replace(" ","").replace("\u00A0","").let{if(it.matches(Regex("""\d{1,3}(?:\.\d{3})+""")))it.replace(".","") else it.replace(',','.')}
+        val number=normalized.toBigDecimalOrNull()?:return "" to ""
+        if(number.signum()!=1)return "" to ""
+        return number.multiply(java.math.BigDecimal(factor)).stripTrailingZeros().toPlainString() to defaultCurrency
+    }
     if(hits.size!=1) return "" to ""
     val m=hits[0]
     val number=m.groupValues[1].replace(',','.').toBigDecimalOrNull() ?: return "" to ""
@@ -159,6 +177,11 @@ class MainActivity : ComponentActivity() {
     private var player: MediaPlayer? = null
     private var backupUri by mutableStateOf("")
     private var themeMode by mutableStateOf("Системная")
+    private var languageName by mutableStateOf("Русский")
+    private var replacements by mutableStateOf<Map<String,String>>(emptyMap())
+    private var tts:android.speech.tts.TextToSpeech?=null
+    private var ttsReady by mutableStateOf(false)
+    private var importingAudio by mutableStateOf(false)
     private var defaultCurrency by mutableStateOf("Не выбрана")
     private var projectNames by mutableStateOf(listOf("Личное"))
     private var expenseNames by mutableStateOf(listOf("Без категории","Материалы","Работы","Транспорт","Автомобиль","Прочее"))
@@ -194,11 +217,14 @@ class MainActivity : ComponentActivity() {
         project = prefs.getString("draft_project","Личное") ?: "Личное"
         backupUri = prefs.getString("backup_uri","") ?: ""
         themeMode=prefs.getString("theme_mode","Системная") ?: "Системная"
+        languageName=prefs.getString("speech_language","Русский")?.takeIf{it in speechLanguages} ?: "Русский"
+        replacements=try { val j=JSONObject(prefs.getString("replacements","{}")?:"{}"); j.keys().asSequence().associateWith{j.getString(it)} } catch(_:Exception){emptyMap()}
+        tts=android.speech.tts.TextToSpeech(this){status->handler.post{ttsReady=status==android.speech.tts.TextToSpeech.SUCCESS}}
         defaultCurrency=prefs.getString("default_currency","Не выбрана") ?: "Не выбрана"
         projectNames=(prefs.getStringSet("projects",setOf("Личное")).orEmpty()+notes.map{it.project}+project+"Личное").distinct().sorted()
         expenseNames=(prefs.getStringSet("expense_categories",expenseNames.toSet()).orEmpty()+notes.map{it.expenseCategory}+"Без категории").distinct().sorted()
-        aiUrl = prefs.getString("ai_url","") ?: ""
-        aiModel = prefs.getString("ai_model","") ?: ""
+        aiUrl = prefs.getString("ai_url","")?.ifBlank{"https://api.openai.com/v1/chat/completions"} ?: "https://api.openai.com/v1/chat/completions"
+        aiModel = prefs.getString("ai_model","")?.ifBlank{"gpt-4.1-mini"} ?: "gpt-4.1-mini"
         setContent {
             val systemDark=isSystemInDarkTheme()
             val dark=themeMode=="Тёмная" || (themeMode=="Системная" && systemDark)
@@ -211,12 +237,49 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun applyReplacements(value:String):String {
+        var result=value
+        replacements.entries.sortedByDescending{it.key.length}.forEach { (from,to) ->
+            if(from.isNotBlank()) result=Regex("(?<![\\p{L}\\p{N}])"+Regex.escape(from)+"(?![\\p{L}\\p{N}])",RegexOption.IGNORE_CASE).replace(result){to}
+        }
+        return result
+    }
+    private fun saveReplacements() { prefs.edit().putString("replacements",JSONObject(replacements).toString()).apply() }
+    private fun speakText(value:String) {
+        if(!ttsReady) { message="Озвучивание недоступно. Проверь синтез речи Android.";return }
+        if(value.length>android.speech.tts.TextToSpeech.getMaxSpeechInputLength()) {message="Текст слишком длинный для озвучивания.";return}
+        stopPlayer()
+        val engine=tts?:return
+        if(engine.setLanguage(Locale.forLanguageTag(speechLanguages[languageName]?:"ru-RU"))<0){message="Установи голос для выбранного языка в настройках Android.";return}
+        val status=engine.speak(value,android.speech.tts.TextToSpeech.QUEUE_FLUSH,null,UUID.randomUUID().toString())
+        message=if(status==android.speech.tts.TextToSpeech.SUCCESS)"Озвучиваю текст." else "Ошибка озвучивания."
+    }
+    private fun importAudio(uri:Uri,chosenProject:String) {
+        if(importingAudio)return
+        importingAudio=true
+        io.execute {
+            var target:File?=null
+            try {
+                var name="audio"
+                contentResolver.query(uri,arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),null,null,null)?.use{c->if(c.moveToFirst())name=c.getString(0)?:"audio"}
+                val ext=name.substringAfterLast(".","").lowercase(Locale.ROOT).takeIf{it in audioExtensions} ?: when(contentResolver.getType(uri)){
+                    "audio/mpeg"->"mp3";"audio/wav","audio/x-wav"->"wav";"audio/ogg"->"ogg";"audio/webm"->"webm";"audio/mp4","audio/x-m4a"->"m4a";else->error("Unsupported")
+                }
+                val f=File(audioDir,UUID.randomUUID().toString()+"."+ext);target=f
+                val stream=contentResolver.openInputStream(uri)?:error("No input")
+                stream.use{input->f.outputStream().use{out->val buffer=ByteArray(8192);var total=0L;var n=input.read(buffer);while(n!=-1){total+=n;if(total>100L*1024*1024)error("Too large");out.write(buffer,0,n);n=input.read(buffer)}}}
+                require(f.length()>0)
+                val entry=Entry(text="Аудиозапись: "+name.take(180),project=chosenProject,audio=f.name)
+                handler.post{notes=listOf(entry)+notes;persist();importingAudio=false;message="Аудиофайл импортирован. Для расшифровки открой запись."}
+            } catch(_:Exception){target?.delete();handler.post{importingAudio=false;message="Не удалось импортировать аудио. Поддерживаются MP3, M4A, WAV, OGG, WEBM, MP4 до 100 МБ."}}
+        }
+    }
     private fun rememberDraft() {
         prefs.edit().putString("draft_v2",draft).putString("draft_kind",draftKind).putString("draft_project",project).apply()
     }
     private fun appendText(s: String) {
         if(s.isNotBlank()) {
-            draft = listOf(draft.trim(),s.trim()).filter { it.isNotBlank() }.joinToString(" ")
+            draft = listOf(draft.trim(),applyReplacements(s.trim())).filter { it.isNotBlank() }.joinToString(" ")
             rememberDraft()
         }
     }
@@ -244,6 +307,7 @@ class MainActivity : ComponentActivity() {
     }
     private fun beginSpeech() {
         if(mode!="idle") return
+        tts?.stop()
         if(!SpeechRecognizer.isRecognitionAvailable(this)) {
             message="Нет сервиса распознавания. Используй режим аудиозаписи."
             return
@@ -291,7 +355,7 @@ class MainActivity : ComponentActivity() {
             })
             s.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE,"ru-RU")
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE,speechLanguages[languageName]?:"ru-RU")
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS,true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS,1)
             })
@@ -322,6 +386,7 @@ class MainActivity : ComponentActivity() {
     @Suppress("DEPRECATION")
     private fun beginAudio() {
         if(mode!="idle") return
+        tts?.stop()
         val file=File(audioDir,UUID.randomUUID().toString()+".m4a")
         var rec: MediaRecorder?=null
         try {
@@ -350,6 +415,7 @@ class MainActivity : ComponentActivity() {
         else { file?.delete(); message="Слишком короткая запись или ошибка микрофона. Текст черновика сохранён."; rememberDraft() }
     }
     private fun play(entry:Entry) {
+        tts?.stop()
         val file=File(audioDir,entry.audio)
         if(!file.isFile) { message="Аудиофайл отсутствует."; return }
         try {
@@ -367,12 +433,12 @@ class MainActivity : ComponentActivity() {
         super.onStop()
         if(mode=="speech" || mode=="finishing") { appendText(partial); closeSpeech() }
         if(mode=="audio") finishAudio()
-        stopPlayer()
+        stopPlayer(); tts?.stop()
         rememberDraft()
     }
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null); speech?.destroy(); recorder?.release()
-        stopPlayer(); io.shutdown(); super.onDestroy()
+        stopPlayer(); tts?.stop(); tts?.shutdown();tts=null; io.shutdown(); super.onDestroy()
     }
 
     private fun writeBackup(uri:Uri,manual:Boolean) {
@@ -405,7 +471,7 @@ class MainActivity : ComponentActivity() {
                                 val buffer=ByteArray(8192); var n=z.read(buffer)
                                 while(n>0) { if(out.size()+n>10000000) error("Backup too large"); out.write(buffer,0,n); n=z.read(buffer) }
                                 restored=decodeNotes(out.toString("UTF-8"))
-                            } else if(!entry.isDirectory && entry.name.matches(Regex("audio/[a-zA-Z0-9._-]+\\.m4a"))) {
+                            } else if(!entry.isDirectory && entry.name.startsWith("audio/") && audioNameValid(entry.name.substringAfter("/"))) {
                                 val f=File(audioDir,entry.name.substringAfter("/"))
                                 if(!f.exists()) {
                                     val tmp=File(audioDir,UUID.randomUUID().toString()+".tmp")
@@ -508,7 +574,8 @@ class MainActivity : ComponentActivity() {
                 c.outputStream.use { out ->
                     fun write(s:String) { out.write(s.toByteArray(Charsets.UTF_8)) }
                     write("--"+boundary+"\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nwhisper-1\r\n")
-                    write("--"+boundary+"\r\nContent-Disposition: form-data; name=\"file\"; filename=\"audio.m4a\"\r\nContent-Type: audio/mp4\r\n\r\n")
+                    val mime=when(file.extension){"mp3","mpeg","mpga"->"audio/mpeg";"wav"->"audio/wav";"ogg"->"audio/ogg";"webm"->"audio/webm";else->"audio/mp4"}
+                    write("--"+boundary+"\r\nContent-Disposition: form-data; name=\"file\"; filename=\"audio."+file.extension+"\"\r\nContent-Type: "+mime+"\r\n\r\n")
                     file.inputStream().use{it.copyTo(out)}
                     write("\r\n--"+boundary+"--\r\n")
                 }
@@ -572,6 +639,8 @@ class MainActivity : ComponentActivity() {
         var query by remember { mutableStateOf("") }
         var settings by remember { mutableStateOf(false) }
         var settingsPage by remember { mutableStateOf("") }
+        var replacementFrom by remember { mutableStateOf("") }
+        var replacementTo by remember { mutableStateOf("") }
         val drawer=rememberDrawerState(DrawerValue.Closed)
         val scope=rememberCoroutineScope()
         var noteActions by remember { mutableStateOf<Entry?>(null) }
@@ -626,34 +695,39 @@ class MainActivity : ComponentActivity() {
             if(uri!=null && entry!=null) try { contentResolver.openOutputStream(uri,"wt")!!.use{it.write(entry.text.toByteArray(Charsets.UTF_8))};message="Заметка экспортирована." } catch(_:Exception){message="Не удалось экспортировать заметку."}
             exportNote=null
         }
+        val audioImport=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if(uri!=null) { openSection("Аудиозаписи");importAudio(uri,project) } }
         val restore=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if(uri!=null) restoreBackup(uri) }
         LaunchedEffect(mode) { while(mode!="idle") { now=System.currentTimeMillis(); delay(500) } }
         val elapsed=((now-startedAt)/1000).coerceAtLeast(0)
         val filtered=notes.filter { (tab=="Поиск" || (tab=="Аудиозаписи" && it.audio.isNotBlank()) || it.kind==tab) && (query.isBlank() || (it.text+" "+it.project+" "+it.currency+" "+it.kind+" "+it.amount+" "+it.expenseCategory).contains(query,true)) && (projectFilter=="Все проекты" || it.project==projectFilter) && (expenseFilter=="Все категории" || it.expenseCategory==expenseFilter) }
         ModalNavigationDrawer(drawerState=drawer,gesturesEnabled=mode=="idle",drawerContent={
-            ModalDrawerSheet(Modifier.width(310.dp)) {
-                Column(Modifier.fillMaxHeight().verticalScroll(rememberScrollState()).padding(16.dp)) {
-                    Row(verticalAlignment=Alignment.CenterVertically) {
-                        Image(painterResource(R.drawable.tt_mark),contentDescription="TT",modifier=Modifier.size(62.dp))
+            ModalDrawerSheet(Modifier.width(300.dp),drawerContainerColor=MaterialTheme.colorScheme.surface) {
+                Column(Modifier.fillMaxHeight().verticalScroll(rememberScrollState()).padding(horizontal=12.dp,vertical=8.dp)) {
+                    Row(verticalAlignment=Alignment.CenterVertically,modifier=Modifier.padding(vertical=8.dp)) {
+                        Image(painterResource(R.drawable.tt_mark),contentDescription="TT",modifier=Modifier.size(58.dp))
                         Column { Text("AI Nottebook",style=MaterialTheme.typography.titleLarge);Text("Умный блокнот",style=MaterialTheme.typography.labelMedium) }
                     }
-                    HorizontalDivider(Modifier.padding(vertical=12.dp))
-                    (listOf("Главная")+kinds+listOf("Поиск","Аудиозаписи")).forEach { section ->
-                        NavigationDrawerItem(label={Text(section)},selected=tab==section,onClick={openSection(section);scope.launch{drawer.close()}})
+                    HorizontalDivider(Modifier.padding(vertical=6.dp))
+                    Text("Блокнот",style=MaterialTheme.typography.labelMedium,modifier=Modifier.padding(8.dp))
+                    (listOf("Главная")+kinds+listOf("Поиск")).forEach { section ->
+                        CompactMenuRow(section,tab==section){openSection(section);scope.launch{drawer.close()}}
                     }
-                    HorizontalDivider(Modifier.padding(vertical=12.dp))
-                    Text("Настройки",style=MaterialTheme.typography.labelLarge)
-                    listOf("Оформление","Проекты и категории","Валюта расходов","Хранение","Онлайн ИИ").forEach { page ->
-                        NavigationDrawerItem(label={Text(page)},selected=false,onClick={scope.launch{drawer.close()};settingsPage=page;settings=true})
+                    HorizontalDivider(Modifier.padding(vertical=6.dp))
+                    Text("Аудио",style=MaterialTheme.typography.labelMedium,modifier=Modifier.padding(8.dp))
+                    CompactMenuRow("Аудиозаписи",tab=="Аудиозаписи"){openSection("Аудиозаписи");scope.launch{drawer.close()}}
+                    CompactMenuRow("Импорт аудио",false){scope.launch{drawer.close()};audioImport.launch(arrayOf("audio/*","video/mp4"))}
+                    HorizontalDivider(Modifier.padding(vertical=6.dp))
+                    Text("Настройки",style=MaterialTheme.typography.labelMedium,modifier=Modifier.padding(8.dp))
+                    listOf("Оформление","Проекты и категории","Валюта расходов","Язык и автозамены","Хранение","Онлайн ИИ").forEach { page ->
+                        CompactMenuRow(page,false){scope.launch{drawer.close()};settingsPage=page;settings=true}
                     }
                 }
             }
         }) {
-        Scaffold(topBar={ TopAppBar(title={ Column { Text("AI Nottebook"); Text(if(tab=="Главная") "Умный блокнот · 0.6" else tab,style=MaterialTheme.typography.labelSmall) } },
+        Scaffold(topBar={ TopAppBar(title={ Column { Text("AI Nottebook"); Text(if(tab=="Главная") "Умный блокнот · 0.7" else tab,style=MaterialTheme.typography.labelSmall) } },
             navigationIcon={ IconButton(onClick={scope.launch{drawer.open()}},enabled=mode=="idle") { Text("☰",fontSize=24.sp) } },
             actions={
                 IconButton(onClick={ openSection("Поиск") },enabled=mode=="idle") { ToolbarSymbol(false) }
-                IconButton(onClick={ settingsPage=""; settings=true },enabled=mode=="idle") { ToolbarSymbol(true) }
             }) },
             bottomBar={
                 Surface(shadowElevation=4.dp) {
@@ -676,7 +750,7 @@ class MainActivity : ComponentActivity() {
             LazyColumn(Modifier.fillMaxSize().padding(pad),contentPadding=PaddingValues(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
                 if(tab=="Главная") {
                 item {
-                    Text("Мой блокнот",style=MaterialTheme.typography.titleLarge)
+                    Row(verticalAlignment=Alignment.CenterVertically) { Text("Мой блокнот",style=MaterialTheme.typography.titleLarge,modifier=Modifier.weight(1f));Image(painterResource(R.drawable.tt_mark),contentDescription="TT",modifier=Modifier.size(44.dp)) }
                     Spacer(Modifier.height(8.dp))
                     kinds.chunked(2).forEach { group ->
                         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
@@ -746,6 +820,7 @@ class MainActivity : ComponentActivity() {
                         else { draftKind=if(tab in kinds)tab else "Авто"; rememberDraft(); message="Новая запись · "+tab; expandedEntry=true }
                         openSection("Главная")
                     },modifier=Modifier.fillMaxWidth()) { Text("+ Новая запись") }
+                    if(tab=="Аудиозаписи") OutlinedButton(onClick={audioImport.launch(arrayOf("audio/*","video/mp4"))},enabled=!importingAudio,modifier=Modifier.fillMaxWidth()){Text(if(importingAudio)"Импорт…" else "Загрузить аудиофайл")}
                     OutlinedTextField(value=query,onValueChange={query=it},label={Text("Поиск по тексту и проекту")},singleLine=true,modifier=Modifier.fillMaxWidth())
                     NamePicker("Проект",projectFilter,listOf("Все проекты")+projectNames,true) { projectFilter=it }
                     if(tab=="Расходы") {
@@ -843,6 +918,8 @@ class MainActivity : ComponentActivity() {
                         val intent=Intent(Intent.ACTION_SEND).apply{type="text/plain";putExtra(Intent.EXTRA_TEXT,n.text)}
                         startActivity(Intent.createChooser(intent,"Отправить запись"));noteActions=null
                     }) { Text("Поделиться") }
+                    TextButton(onClick={speakText(n.text);noteActions=null}) { Text("Озвучить текст") }
+                    TextButton(onClick={tts?.stop();noteActions=null}) { Text("Остановить озвучивание") }
                     TextButton(onClick={exportNote=n;noteActions=null;textExport.launch("TT-note.txt")}) { Text("Экспорт текста") }
                     TextButton(onClick={
                         try {
@@ -865,7 +942,7 @@ class MainActivity : ComponentActivity() {
         if(settings) AlertDialog(onDismissRequest={if(settingsPage.isBlank())settings=false else settingsPage=""},title={Text(settingsPage.ifBlank{"Настройки"})},text={
             Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(9.dp)) {
                 if(settingsPage.isBlank()) {
-                    listOf("Оформление","Проекты и категории","Валюта расходов","Хранение","Онлайн ИИ").forEach { page ->
+                    listOf("Оформление","Проекты и категории","Валюта расходов","Язык и автозамены","Хранение","Онлайн ИИ").forEach { page ->
                         OutlinedButton(onClick={settingsPage=page},modifier=Modifier.fillMaxWidth()) { Text(page+"   ›") }
                     }
                 } else when(settingsPage) {
@@ -882,6 +959,15 @@ class MainActivity : ComponentActivity() {
                 NamePicker("По умолчанию",defaultCurrency,listOf("Не выбрана")+currencies,true) { defaultCurrency=it; prefs.edit().putString("default_currency",it).apply() }
                 Text("Если валюта названа в диктовке, она имеет приоритет. Иначе предложим выбранную валюту для подтверждения. Старые расходы не меняются.",style=MaterialTheme.typography.bodySmall)
                     }
+                    "Язык и автозамены" -> {
+                NamePicker("Язык диктовки и озвучивания",languageName,speechLanguages.keys.toList(),true){languageName=it;prefs.edit().putString("speech_language",it).apply()}
+                Text("Словарь автозамен",style=MaterialTheme.typography.titleMedium)
+                Text("Замены применяются к новым фрагментам диктовки. Например: гкл → ГКЛ. Старые записи не меняются.",style=MaterialTheme.typography.bodySmall)
+                OutlinedTextField(value=replacementFrom,onValueChange={replacementFrom=it},label={Text("Что заменить")},singleLine=true)
+                OutlinedTextField(value=replacementTo,onValueChange={replacementTo=it},label={Text("На что заменить")},singleLine=true)
+                Button(onClick={replacements=replacements+ (replacementFrom.trim() to replacementTo.trim());saveReplacements();replacementFrom="";replacementTo=""},enabled=replacementFrom.isNotBlank()&&replacementTo.isNotBlank()&&replacementFrom.length<=100&&replacementTo.length<=100){Text("Сохранить замену")}
+                replacements.entries.forEach{(from,to)->Row(verticalAlignment=Alignment.CenterVertically){Text(from+" → "+to,Modifier.weight(1f));TextButton(onClick={replacements=replacements-from;saveReplacements()}){Text("Убрать")}}}
+                    }
                     "Хранение" -> {
                 Text("Хранение",style=MaterialTheme.typography.titleMedium)
                 Text("Заметки и аудио хранятся на телефоне. Копии можно сохранять в файлы или выбранное облако.")
@@ -893,6 +979,7 @@ class MainActivity : ComponentActivity() {
                     }
                     "Онлайн ИИ" -> {
                 Text("Онлайн ИИ",style=MaterialTheme.typography.titleMedium)
+                TextButton(onClick={try{startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("https://platform.openai.com/api-keys")))}catch(_:Exception){message="Не удалось открыть браузер."}}){Text("Получить API-ключ OpenAI")}
                 Text("Выбери провайдера. Для личного тестирования нужен отдельный API-ключ; подписка ChatGPT не включает API. Ключ хранится только до закрытия приложения.",style=MaterialTheme.typography.bodySmall)
                 OutlinedButton(onClick={aiUrl="https://api.openai.com/v1/chat/completions";aiModel="gpt-4.1-mini";aiCheck="";advancedAi=false},modifier=Modifier.fillMaxWidth(),enabled=!checkingAi) { Text("Настроить OpenAI") }
                 TextButton(onClick={advancedAi=!advancedAi},enabled=!checkingAi) { Text(if(advancedAi)"Скрыть дополнительные настройки" else "Другой сервис / модель") }
@@ -1025,10 +1112,10 @@ private fun BrandSplash() {
 
 @Composable
 private fun SummaryCard(label:String,value:String,modifier:Modifier=Modifier,enabled:Boolean=true,onClick:()->Unit) {
-    OutlinedCard(onClick=onClick,modifier=modifier,enabled=enabled) {
-        Column(Modifier.fillMaxWidth().padding(10.dp)) {
+    OutlinedCard(onClick=onClick,modifier=modifier,enabled=enabled,shape=RoundedCornerShape(16.dp)) {
+        Column(Modifier.fillMaxWidth().padding(12.dp)) {
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
-                Text(label,style=MaterialTheme.typography.titleSmall)
+                Text(menuSymbol(label)+"  "+label,style=MaterialTheme.typography.titleSmall)
                 Text("›",color=MaterialTheme.colorScheme.primary)
             }
             Text(value,style=MaterialTheme.typography.headlineSmall)
@@ -1052,7 +1139,7 @@ private fun EditDialog(entry:Entry,projects:List<String>,expenseCategories:List<
     var category by remember(entry.id){mutableStateOf(entry.kind)}
     var project by remember(entry.id){mutableStateOf(entry.project)}
     var expenseCategory by remember(entry.id){mutableStateOf(entry.expenseCategory)}
-    val suggestion=remember(entry.id){suggestExpense(entry.text)}
+    val suggestion=remember(entry.id){suggestExpense(entry.text,defaultCurrency)}
     var amount by remember(entry.id){mutableStateOf(entry.amount.ifBlank{suggestion.first})}
     var currency by remember(entry.id){mutableStateOf(entry.currency.ifBlank{suggestion.second.ifBlank{defaultCurrency.takeIf{it in currencies}.orEmpty()}})}
     val valid=category!="Расходы" || (amount.isBlank() || (amount.replace(',','.').toBigDecimalOrNull()?.signum()==1 && currency.trim().matches(Regex("[a-zA-Z]{3}"))))
@@ -1066,7 +1153,7 @@ private fun EditDialog(entry:Entry,projects:List<String>,expenseCategories:List<
                 OutlinedTextField(value=amount,onValueChange={amount=it},label={Text("Сумма")},singleLine=true)
                 NamePicker("Валюта",currency.ifBlank{"Не выбрана"},(listOf("Не выбрана")+currencies+listOfNotNull(currency.takeIf{it.isNotBlank()})).distinct(),true){currency=if(it=="Не выбрана")"" else it}
                 OutlinedTextField(value=currency,onValueChange={currency=it},label={Text("Другой код валюты (ISO)")},singleLine=true)
-                if(entry.currency.isBlank() && suggestion.second.isBlank() && currency==defaultCurrency) Text("Предложена валюта из настроек.",style=MaterialTheme.typography.bodySmall)
+                if(entry.currency.isBlank() && suggestExpense(entry.text).second.isBlank() && currency==defaultCurrency) Text("Предложена валюта из настроек.",style=MaterialTheme.typography.bodySmall)
                 Text("Проверь предложенные сумму и валюту перед сохранением. Оставь сумму пустой, если данных недостаточно.",style=MaterialTheme.typography.bodySmall)
             }
         }
@@ -1095,5 +1182,14 @@ private fun ToolbarSymbol(settings: Boolean) {
             drawPath(outline,color,style=Stroke(1.8f*u))
             drawCircle(color,radius=3.3f*u,style=Stroke(1.8f*u))
         }
+    }
+}
+
+@Composable
+private fun CompactMenuRow(label:String,selected:Boolean,onClick:()->Unit) {
+    TextButton(onClick=onClick,modifier=Modifier.fillMaxWidth().height(43.dp),shape=RoundedCornerShape(10.dp),
+        colors=ButtonDefaults.textButtonColors(containerColor=if(selected)MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,contentColor=MaterialTheme.colorScheme.onSurface),
+        contentPadding=PaddingValues(horizontal=10.dp,vertical=0.dp)) {
+        Text(menuSymbol(label),modifier=Modifier.width(30.dp),fontSize=20.sp);Text(label,Modifier.weight(1f),style=MaterialTheme.typography.bodyMedium)
     }
 }
