@@ -2,7 +2,7 @@ name: Build Android APK
 on:
   workflow_dispatch:
   push:
-    branches: [main, v0.4, v0.5, v0.6, v0.7, v0.8]
+    branches: [v0.9]
     paths:
       - 'source.zip.b64'
       - 'app/**'
@@ -24,7 +24,7 @@ jobs:
         working-directory: project
         run: |
           sed -i 's/applicationId = "com.tt.notebook"/applicationId = "com.tt.ainottebook"/' app/build.gradle.kts
-          sed -i 's/versionCode = 1/versionCode = 8/; s/versionName = "0.1.0"/versionName = "0.8.0"/' app/build.gradle.kts
+          sed -i 's/versionCode = 1/versionCode = 9/; s/versionName = "0.1.0"/versionName = "0.9.0"/' app/build.gradle.kts
           sed -i 's/android:name="\.MainActivity"/android:name="com.tt.notebook.MainActivity"/' app/src/main/AndroidManifest.xml
           sed -i 's/TT Notebook/AI Nottebook/g' app/src/main/AndroidManifest.xml
           python3 - <<'PY'
@@ -51,17 +51,42 @@ jobs:
       - name: Build debug APK
         working-directory: project
         run: gradle assembleDebug --no-daemon
+      - name: Sign with permanent key
+        id: signing
+        env:
+          TT_SIGNING_SECRET: ${{ secrets.TT_SIGNING_SECRET }}
+        run: |
+          set -euo pipefail
+          if [ -z "$TT_SIGNING_SECRET" ]; then
+            echo "kind=preview" >> "$GITHUB_OUTPUT"
+            echo "::warning::Permanent signing secret is missing; this is a preview only."
+            exit 0
+          fi
+          umask 077
+          trap 'rm -f "$RUNNER_TEMP/tt-signing.p12" "$RUNNER_TEMP/tt-signing.pass"' EXIT
+          python3 - <<'PY'
+          import json, os, base64, pathlib
+          secret=json.loads(os.environ['TT_SIGNING_SECRET'])
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])
+          root.joinpath('tt-signing.p12').write_bytes(base64.b64decode(secret['keystore'],validate=True))
+          root.joinpath('tt-signing.pass').write_text(secret['password']+'\n')
+          PY
+          TOOLS=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          APK=project/app/build/outputs/apk/debug/app-debug.apk
+          "$TOOLS/apksigner" sign --ks "$RUNNER_TEMP/tt-signing.p12" --ks-key-alias tt-notebook --ks-pass "file:$RUNNER_TEMP/tt-signing.pass" --key-pass "file:$RUNNER_TEMP/tt-signing.pass" --out "$RUNNER_TEMP/tt-signed.apk" "$APK"
+          mv "$RUNNER_TEMP/tt-signed.apk" "$APK"
+          echo "kind=stable" >> "$GITHUB_OUTPUT"
       - name: Verify APK identity and signature
         run: |
           APK=project/app/build/outputs/apk/debug/app-debug.apk
           TOOLS=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
           "$TOOLS/aapt" dump badging "$APK" | tee apk-info.txt
-          grep -F "package: name='com.tt.ainottebook' versionCode='8' versionName='0.8.0'" apk-info.txt
+          grep -F "package: name='com.tt.ainottebook' versionCode='9' versionName='0.9.0'" apk-info.txt
           "$TOOLS/apksigner" verify --verbose "$APK"
           mkdir -p dist
-          cp "$APK" dist/AI-Nottebook-0.8.apk
+          cp "$APK" "dist/AI-Nottebook-0.9-${{ steps.signing.outputs.kind }}.apk"
       - uses: actions/upload-artifact@v4
         with:
-          name: ai-nottebook-0.8-apk
-          path: dist/AI-Nottebook-0.8.apk
+          name: ai-nottebook-0.9-${{ steps.signing.outputs.kind }}-apk
+          path: dist/*.apk
           if-no-files-found: error

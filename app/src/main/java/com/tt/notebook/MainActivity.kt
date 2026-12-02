@@ -191,6 +191,7 @@ class MainActivity : ComponentActivity() {
     private var project by mutableStateOf("Личное")
     private var partial by mutableStateOf("")
     private var mode by mutableStateOf("idle")
+    private var voiceLevel by mutableStateOf(0f)
     private var message by mutableStateOf("Диктуй с паузами или записывай аудио без интернета.")
     private var startedAt by mutableStateOf(0L)
     private var speech: SpeechRecognizer? = null
@@ -403,7 +404,7 @@ class MainActivity : ComponentActivity() {
             s.setRecognitionListener(object: RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) { if(g==generation && mode=="speech") message="Слушаю. Паузы разрешены." }
                 override fun onBeginningOfSpeech() { if(g==generation) message="Распознаю речь…" }
-                override fun onRmsChanged(rmsdB: Float) {}
+                override fun onRmsChanged(rmsdB: Float) { if(g==generation && mode=="speech") voiceLevel=if(rmsdB.isFinite())((rmsdB+2f)/14f).coerceIn(0f,1f) else 0f }
                 override fun onBufferReceived(buffer: ByteArray?) {}
                 override fun onEndOfSpeech() { if(g==generation && mode=="speech") message="Обрабатываю фрагмент…" }
                 override fun onPartialResults(results: Bundle?) {
@@ -780,7 +781,7 @@ class MainActivity : ComponentActivity() {
         }
         val audioImport=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if(uri!=null) { openSection("Аудиозаписи");importAudio(uri,project) } }
         val restore=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if(uri!=null) restoreBackup(uri) }
-        LaunchedEffect(mode) { while(mode!="idle") { now=System.currentTimeMillis(); delay(500) } }
+        LaunchedEffect(mode) { if(mode=="idle"){voiceLevel=0f}else while(mode!="idle") { now=System.currentTimeMillis();if(mode=="audio")voiceLevel=try{((recorder?.maxAmplitude?:0)/16000f).coerceIn(0f,1f)}catch(_:Exception){0f};if(mode=="finishing")voiceLevel=0f;delay(120) } }
         val elapsed=((now-startedAt)/1000).coerceAtLeast(0)
         val filtered=notes.filter { (tab=="Поиск" || (tab=="Аудиозаписи" && it.audio.isNotBlank()) || it.kind==tab) && (query.isBlank() || (it.text+" "+it.project+" "+it.currency+" "+it.kind+" "+it.amount+" "+it.expenseCategory).contains(query,true)) && (projectFilter=="Все проекты" || it.project==projectFilter) && (expenseFilter=="Все категории" || it.expenseCategory==expenseFilter) && (tab!="Расходы" || (if(period=="Период") dateFloor(it.time) in customStart..customEnd else it.time>=periodStart(period))) }
         ModalNavigationDrawer(drawerState=drawer,gesturesEnabled=mode=="idle",drawerContent={
@@ -807,7 +808,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }) {
-        Scaffold(topBar={ TopAppBar(title={ Column { Text("AI Nottebook"); Text(if(tab=="Главная") "Умный блокнот · 0.8" else tab,style=MaterialTheme.typography.labelSmall) } },
+        Scaffold(topBar={ TopAppBar(title={ Column { Text("AI Nottebook"); Text(if(tab=="Главная") "Умный блокнот · 0.9" else tab,style=MaterialTheme.typography.labelSmall) } },
             navigationIcon={ IconButton(onClick={scope.launch{drawer.open()}},enabled=mode=="idle") { Text("☰",fontSize=24.sp) } },
             actions={
                 IconButton(onClick={ openSection("Поиск") },enabled=mode=="idle") { ToolbarSymbol(false) }
@@ -823,8 +824,8 @@ class MainActivity : ComponentActivity() {
                         } else {
                             Button(onClick={if(mode=="audio") finishAudio() else finishSpeech()},
                                 enabled=mode!="finishing",modifier=Modifier.fillMaxWidth().height(54.dp),
-                                colors=ButtonDefaults.buttonColors(containerColor=MaterialTheme.colorScheme.error)) {
-                                Text("■  Завершить и сохранить")
+                                colors=ButtonDefaults.buttonColors(containerColor=Color(0xFFB91C35),contentColor=Color.White)) {
+                                RecordingMeter(voiceLevel);Spacer(Modifier.width(10.dp));Text(String.format(Locale.ROOT,"%02d:%02d",elapsed/60,elapsed%60)+"  ·  Сохранить")
                             }
                         }
                     }
@@ -1211,10 +1212,10 @@ private fun BrandSplash() {
 
 @Composable
 private fun SummaryCard(label:String,value:String,modifier:Modifier=Modifier,enabled:Boolean=true,onClick:()->Unit) {
-    OutlinedCard(onClick=onClick,modifier=modifier,enabled=enabled,shape=RoundedCornerShape(16.dp)) {
+    OutlinedCard(onClick=onClick,modifier=modifier,enabled=enabled,shape=RoundedCornerShape(16.dp),colors=CardDefaults.outlinedCardColors(containerColor=MaterialTheme.colorScheme.surface)) {
         Column(Modifier.fillMaxWidth().padding(12.dp)) {
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
-                Row(verticalAlignment=Alignment.CenterVertically){Text(menuSymbol(label),color=sectionColor(label,MaterialTheme.colorScheme.background.red<0.5f),fontSize=22.sp,fontWeight=FontWeight.Bold);Spacer(Modifier.width(6.dp));Text(label,style=MaterialTheme.typography.titleSmall)}
+                Row(verticalAlignment=Alignment.CenterVertically){SectionIcon(label,24);Spacer(Modifier.width(8.dp));Text(label,style=MaterialTheme.typography.titleSmall,fontWeight=FontWeight.SemiBold)}
                 Text("›",color=MaterialTheme.colorScheme.primary)
             }
             Text(value,style=MaterialTheme.typography.headlineSmall)
@@ -1298,7 +1299,7 @@ private fun CompactMenuRow(label:String,selected:Boolean,onClick:()->Unit) {
     TextButton(onClick=onClick,modifier=Modifier.fillMaxWidth().height(43.dp),shape=RoundedCornerShape(10.dp),
         colors=ButtonDefaults.textButtonColors(containerColor=if(selected)MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,contentColor=MaterialTheme.colorScheme.onSurface),
         contentPadding=PaddingValues(horizontal=10.dp,vertical=0.dp)) {
-        Text(menuSymbol(label),modifier=Modifier.width(30.dp),fontSize=20.sp,color=sectionColor(label,MaterialTheme.colorScheme.background.red<0.5f));Text(label,Modifier.weight(1f),style=MaterialTheme.typography.bodyMedium)
+        Box(Modifier.width(30.dp),contentAlignment=Alignment.CenterStart){SectionIcon(label,22)};Spacer(Modifier.width(9.dp));Text(label,Modifier.weight(1f),style=MaterialTheme.typography.bodyMedium)
     }
 }
 
@@ -1319,5 +1320,21 @@ class ReminderReceiver:android.content.BroadcastReceiver() {
         val open=android.app.PendingIntent.getActivity(context,0,Intent(context,MainActivity::class.java),android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT)
         val notification=androidx.core.app.NotificationCompat.Builder(context,"tt_tasks").setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle("Задача · "+n.project).setContentText(n.text.take(180)).setStyle(androidx.core.app.NotificationCompat.BigTextStyle().bigText(n.text)).setContentIntent(open).setAutoCancel(true).setPriority(androidx.core.app.NotificationCompat.PRIORITY_DEFAULT).build()
         manager.notify(id.hashCode(),notification)
+    }
+}
+
+@Composable
+private fun SectionIcon(label:String,size:Int=24) {
+    val res=when(label){"Заметки"->R.drawable.tt_notes_icon;"Задачи"->R.drawable.tt_tasks_icon;"Расходы","Валюта расходов"->R.drawable.tt_wallet_icon;"Идеи"->R.drawable.tt_ideas_icon;else->0}
+    val tint=sectionColor(if(label=="Валюта расходов")"Расходы" else label,MaterialTheme.colorScheme.background.red<0.5f)
+    if(res!=0) Icon(painterResource(res),contentDescription=null,tint=tint,modifier=Modifier.size(size.dp))
+    else Text(menuSymbol(label),color=tint,fontSize=size.sp)
+}
+@Composable
+private fun RecordingMeter(level:Float) {
+    Row(horizontalArrangement=Arrangement.spacedBy(3.dp),verticalAlignment=Alignment.CenterVertically,modifier=Modifier.height(26.dp)){
+        listOf(.35f,.7f,1f,.75f,.45f).forEach { scale ->
+            Box(Modifier.width(3.dp).height((5+20*level*scale).dp).background(Color.White,RoundedCornerShape(2.dp)))
+        }
     }
 }
