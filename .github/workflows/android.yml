@@ -2,7 +2,7 @@ name: Build Android APK
 on:
   workflow_dispatch:
   push:
-    branches: [v1.0]
+    branches: [v1.1]
     paths:
       - 'source.zip.b64'
       - 'app/**'
@@ -24,7 +24,7 @@ jobs:
         working-directory: project
         run: |
           sed -i 's/applicationId = "com.tt.notebook"/applicationId = "com.tt.ainottebook"/' app/build.gradle.kts
-          sed -i 's/versionCode = 1/versionCode = 10/; s/versionName = "0.1.0"/versionName = "1.0.0"/' app/build.gradle.kts
+          sed -i 's/versionCode = 1/versionCode = 11/; s/versionName = "0.1.0"/versionName = "1.1.0"/' app/build.gradle.kts
           sed -i 's/android:name="\.MainActivity"/android:name="com.tt.notebook.MainActivity"/' app/src/main/AndroidManifest.xml
           sed -i 's/TT Notebook/AI Nottebook/g' app/src/main/AndroidManifest.xml
           python3 - <<'PY'
@@ -81,12 +81,12 @@ jobs:
           APK=project/app/build/outputs/apk/debug/app-debug.apk
           TOOLS=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
           "$TOOLS/aapt" dump badging "$APK" | tee apk-info.txt
-          grep -F "package: name='com.tt.ainottebook' versionCode='10' versionName='1.0.0'" apk-info.txt
+          grep -F "package: name='com.tt.ainottebook' versionCode='11' versionName='1.1.0'" apk-info.txt
           "$TOOLS/apksigner" verify --verbose "$APK"
           mkdir -p dist
-          cp "$APK" "dist/AI-Nottebook-1.0-${{ steps.signing.outputs.kind }}.apk"
+          cp "$APK" "dist/AI-Nottebook-1.1-${{ steps.signing.outputs.kind }}.apk"
       - uses: actions/upload-artifact@v4
         with:
-          name: ai-nottebook-1.0-${{ steps.signing.outputs.kind }}-apk
+          name: ai-nottebook-1.1-${{ steps.signing.outputs.kind }}-apk
           path: dist/*.apk
           if-no-files-found: error
