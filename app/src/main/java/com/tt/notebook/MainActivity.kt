@@ -48,6 +48,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -571,6 +572,10 @@ class MainActivity : ComponentActivity() {
         var query by remember { mutableStateOf("") }
         var settings by remember { mutableStateOf(false) }
         var settingsPage by remember { mutableStateOf("") }
+        val drawer=rememberDrawerState(DrawerValue.Closed)
+        val scope=rememberCoroutineScope()
+        var noteActions by remember { mutableStateOf<Entry?>(null) }
+        var exportNote by remember { mutableStateOf<Entry?>(null) }
         var audioConsent by remember { mutableStateOf<Entry?>(null) }
         var manage by remember { mutableStateOf("") }
         var expandedEntry by rememberSaveable { mutableStateOf(false) }
@@ -616,12 +621,36 @@ class MainActivity : ComponentActivity() {
         }
         var exportRows by remember { mutableStateOf<List<Entry>>(emptyList()) }
         val csvExport=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri -> if(uri!=null) exportExpenses(uri,exportRows) }
+        val textExport=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+            val entry=exportNote
+            if(uri!=null && entry!=null) try { contentResolver.openOutputStream(uri,"wt")!!.use{it.write(entry.text.toByteArray(Charsets.UTF_8))};message="Заметка экспортирована." } catch(_:Exception){message="Не удалось экспортировать заметку."}
+            exportNote=null
+        }
         val restore=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if(uri!=null) restoreBackup(uri) }
         LaunchedEffect(mode) { while(mode!="idle") { now=System.currentTimeMillis(); delay(500) } }
         val elapsed=((now-startedAt)/1000).coerceAtLeast(0)
-        val filtered=notes.filter { (tab=="Поиск" || it.kind==tab) && (query.isBlank() || (it.text+" "+it.project+" "+it.currency+" "+it.kind+" "+it.amount+" "+it.expenseCategory).contains(query,true)) && (projectFilter=="Все проекты" || it.project==projectFilter) && (expenseFilter=="Все категории" || it.expenseCategory==expenseFilter) }
+        val filtered=notes.filter { (tab=="Поиск" || (tab=="Аудиозаписи" && it.audio.isNotBlank()) || it.kind==tab) && (query.isBlank() || (it.text+" "+it.project+" "+it.currency+" "+it.kind+" "+it.amount+" "+it.expenseCategory).contains(query,true)) && (projectFilter=="Все проекты" || it.project==projectFilter) && (expenseFilter=="Все категории" || it.expenseCategory==expenseFilter) }
+        ModalNavigationDrawer(drawerState=drawer,gesturesEnabled=mode=="idle",drawerContent={
+            ModalDrawerSheet(Modifier.width(310.dp)) {
+                Column(Modifier.fillMaxHeight().verticalScroll(rememberScrollState()).padding(16.dp)) {
+                    Row(verticalAlignment=Alignment.CenterVertically) {
+                        Image(painterResource(R.drawable.tt_mark),contentDescription="TT",modifier=Modifier.size(62.dp))
+                        Column { Text("AI Nottebook",style=MaterialTheme.typography.titleLarge);Text("Умный блокнот",style=MaterialTheme.typography.labelMedium) }
+                    }
+                    HorizontalDivider(Modifier.padding(vertical=12.dp))
+                    (listOf("Главная")+kinds+listOf("Поиск","Аудиозаписи")).forEach { section ->
+                        NavigationDrawerItem(label={Text(section)},selected=tab==section,onClick={openSection(section);scope.launch{drawer.close()}})
+                    }
+                    HorizontalDivider(Modifier.padding(vertical=12.dp))
+                    Text("Настройки",style=MaterialTheme.typography.labelLarge)
+                    listOf("Оформление","Проекты и категории","Валюта расходов","Хранение","Онлайн ИИ").forEach { page ->
+                        NavigationDrawerItem(label={Text(page)},selected=false,onClick={scope.launch{drawer.close()};settingsPage=page;settings=true})
+                    }
+                }
+            }
+        }) {
         Scaffold(topBar={ TopAppBar(title={ Column { Text("AI Nottebook"); Text(if(tab=="Главная") "Умный блокнот · 0.6" else tab,style=MaterialTheme.typography.labelSmall) } },
-            navigationIcon={ if(tab!="Главная") TextButton(onClick={openSection("Главная")}) { Text("‹") } },
+            navigationIcon={ IconButton(onClick={scope.launch{drawer.open()}},enabled=mode=="idle") { Text("☰",fontSize=24.sp) } },
             actions={
                 IconButton(onClick={ openSection("Поиск") },enabled=mode=="idle") { ToolbarSymbol(false) }
                 IconButton(onClick={ settingsPage=""; settings=true },enabled=mode=="idle") { ToolbarSymbol(true) }
@@ -793,7 +822,7 @@ class MainActivity : ComponentActivity() {
                             Row {
                                 TextButton(onClick={edit=n}){Text("Изменить")}
                                 TextButton(onClick={consentEntry=n;consent=true},enabled=!aiBusy&&mode=="idle"){Text("ИИ")}
-                                TextButton(onClick={remove=n}){Text("Удалить",color=MaterialTheme.colorScheme.error)}
+                                TextButton(onClick={noteActions=n}){Text("Ещё ⋯")}
                             }
                         }
                     }
@@ -801,6 +830,37 @@ class MainActivity : ComponentActivity() {
                 }
                 }
             }
+        }
+        }
+        noteActions?.let { n ->
+            AlertDialog(onDismissRequest={noteActions=null},title={Text("Действия с записью")},text={
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    TextButton(onClick={
+                        val clipboard=getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                        clipboard.setPrimaryClip(android.content.ClipData.newPlainText("AI Nottebook",n.text));noteActions=null;message="Текст скопирован."
+                    }) { Text("Копировать текст") }
+                    TextButton(onClick={
+                        val intent=Intent(Intent.ACTION_SEND).apply{type="text/plain";putExtra(Intent.EXTRA_TEXT,n.text)}
+                        startActivity(Intent.createChooser(intent,"Отправить запись"));noteActions=null
+                    }) { Text("Поделиться") }
+                    TextButton(onClick={exportNote=n;noteActions=null;textExport.launch("TT-note.txt")}) { Text("Экспорт текста") }
+                    TextButton(onClick={
+                        try {
+                            val web=android.webkit.WebView(this@MainActivity)
+                            val escaped=android.text.TextUtils.htmlEncode(n.text).replace("\n","<br/>")
+                            web.webViewClient=object:android.webkit.WebViewClient(){
+                                override fun onPageFinished(view:android.webkit.WebView,url:String){
+                                    val manager=getSystemService(Context.PRINT_SERVICE) as android.print.PrintManager
+                                    manager.print("TT Notebook",view.createPrintDocumentAdapter("TT Notebook"),android.print.PrintAttributes.Builder().build())
+                                }
+                            }
+                            web.loadDataWithBaseURL(null,"<html><meta charset='utf-8'><body><h2>AI Nottebook</h2><p>"+escaped+"</p></body></html>","text/html","UTF-8",null)
+                            noteActions=null
+                        } catch(_:Exception){message="Печать недоступна."}
+                    }) { Text("Печать / PDF") }
+                    TextButton(onClick={noteActions=null;remove=n}){Text("Удалить",color=MaterialTheme.colorScheme.error)}
+                }
+            },confirmButton={TextButton(onClick={noteActions=null}){Text("Закрыть")}})
         }
         if(settings) AlertDialog(onDismissRequest={if(settingsPage.isBlank())settings=false else settingsPage=""},title={Text(settingsPage.ifBlank{"Настройки"})},text={
             Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(9.dp)) {
