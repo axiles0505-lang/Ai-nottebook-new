@@ -156,8 +156,8 @@ class MainActivity : ComponentActivity() {
         aiModel = prefs.getString("ai_model","") ?: ""
         setContent {
             val dark = isSystemInDarkTheme()
-            MaterialTheme(colorScheme = if(dark) darkColorScheme(primary=Color(0xFFA8DCCB), secondary=Color(0xFFB7CCC3))
-            else lightColorScheme(primary=Color(0xFF006B55),secondary=Color(0xFF46655B),surface=Color(0xFFF9FCFA))) {
+            MaterialTheme(colorScheme = if(dark) darkColorScheme(primary=Color(0xFFA8DCCB), secondary=Color(0xFFB7CCC3), primaryContainer=Color(0xFF203D35), onPrimaryContainer=Color(0xFFD8F4E9), background=Color(0xFF101A17), surface=Color(0xFF17231F), onSurface=Color(0xFFE1EDE7))
+            else lightColorScheme(primary=Color(0xFF006B55),secondary=Color(0xFF46655B),primaryContainer=Color(0xFFE5F3ED),onPrimaryContainer=Color(0xFF12392E),background=Color(0xFFF5F8F6),onBackground=Color(0xFF172B24),surface=Color(0xFFFFFFFF),onSurface=Color(0xFF172B24),surfaceVariant=Color(0xFFE8EFEB),onSurfaceVariant=Color(0xFF46574F))) {
                 Screen()
             }
         }
@@ -184,7 +184,7 @@ class MainActivity : ComponentActivity() {
         val entry=Entry(text=content,kind=kind,project=project.trim().ifBlank{"Личное"},audio=audio)
         notes = listOf(entry)+notes
         if(kind=="Расходы" && draft.isNotBlank()) reviewExpenseId=entry.id
-        draft = ""; partial = ""; rememberDraft(); persist()
+        draft = ""; partial = ""; draftKind = "Авто"; rememberDraft(); persist()
         message = if(audio.isBlank()) "Заметка сохранена · $kind" else "Аудиозапись сохранена на телефоне."
     }
     private fun awake(active: Boolean) {
@@ -379,6 +379,31 @@ class MainActivity : ComponentActivity() {
             } catch(_:Exception) { handler.post { message="Не удалось открыть копию. Текущие заметки не удалены." } }
         }
     }
+    private fun exportExpenses(uri: Uri, rows: List<Entry>) {
+        io.execute {
+            try {
+                fun csv(value:String):String {
+                    val clean=if(value.trimStart().firstOrNull() in listOf('=', '+', '-', '@')) "'" + value else value
+                    return "\"" + clean.replace("\"", "\"\"") + "\""
+                }
+                val report=buildString {
+                    append('\uFEFF')
+                    append("Дата;Проект;Назначение;Сумма;Валюта;Статус\r\n")
+                    rows.forEach { n ->
+                        val confirmed=n.amount.toBigDecimalOrNull()?.signum()==1 && n.currency.isNotBlank()
+                        append(listOf(SimpleDateFormat("dd.MM.yyyy",Locale.ROOT).format(Date(n.time)),
+                            n.project,n.text,if(confirmed)n.amount else "",if(confirmed)n.currency else "",
+                            if(confirmed)"Подтверждено" else "Требует проверки").joinToString(";"){csv(it)})
+                        append("\r\n")
+                    }
+                }
+                val stream=contentResolver.openOutputStream(uri,"wt") ?: error("No output")
+                stream.use { it.write(report.toByteArray(Charsets.UTF_8)) }
+                handler.post { message="Таблица расходов сохранена." }
+            } catch(_:Exception) { handler.post { message="Не удалось сохранить таблицу расходов." } }
+        }
+    }
+
     private fun processAi(entry:Entry?=null) {
         val original=(entry?.text ?: draft).trim()
         if(original.isBlank() || aiBusy) return
@@ -463,17 +488,40 @@ class MainActivity : ComponentActivity() {
                 } catch(_:Exception) { message="Поставщик не разрешил постоянный доступ. Доступен разовый экспорт."; writeBackup(uri,true) }
             }
         }
+        var exportRows by remember { mutableStateOf<List<Entry>>(emptyList()) }
+        val csvExport=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri -> if(uri!=null) exportExpenses(uri,exportRows) }
         val restore=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if(uri!=null) restoreBackup(uri) }
         LaunchedEffect(mode) { while(mode!="idle") { now=System.currentTimeMillis(); delay(500) } }
         val elapsed=((now-startedAt)/1000).coerceAtLeast(0)
-        val filtered=notes.filter { it.kind==tab && (query.isBlank() || (it.text+" "+it.project+" "+it.currency).contains(query,true)) }
-        Scaffold(topBar={ TopAppBar(title={ Column { Text("AI Nottebook"); Text(if(tab=="Главная") "Личный и рабочий блокнот · 0.3" else tab,style=MaterialTheme.typography.labelSmall) } },
+        val filtered=notes.filter { (tab=="Поиск" || it.kind==tab) && (query.isBlank() || (it.text+" "+it.project+" "+it.currency+" "+it.kind+" "+it.amount).contains(query,true)) }
+        Scaffold(topBar={ TopAppBar(title={ Column { Text("AI Nottebook"); Text(if(tab=="Главная") "Личный и рабочий блокнот · 0.4" else tab,style=MaterialTheme.typography.labelSmall) } },
             navigationIcon={ if(tab!="Главная") TextButton(onClick={openSection("Главная")}) { Text("‹") } },
-            actions={ TextButton(onClick={ settings=true },enabled=mode=="idle") { Text("Настройки") } }) }) { pad ->
+            actions={
+                TextButton(onClick={ openSection("Поиск") },enabled=mode=="idle") { Text("Поиск") }
+                TextButton(onClick={ settings=true },enabled=mode=="idle") { Text("Настройки") }
+            } }) },
+            bottomBar={
+                Surface(shadowElevation=4.dp) {
+                    Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal=16.dp,vertical=8.dp)) {
+                        if(mode=="idle") {
+                            Button(onClick={
+                                if(tab in kinds && draft.isBlank()) { draftKind=tab; rememberDraft() }
+                                openSection("Главная"); start("speech")
+                            },modifier=Modifier.fillMaxWidth().height(54.dp)) { Text("●  Начать диктовку") }
+                        } else {
+                            Button(onClick={if(mode=="audio") finishAudio() else finishSpeech()},
+                                enabled=mode!="finishing",modifier=Modifier.fillMaxWidth().height(54.dp),
+                                colors=ButtonDefaults.buttonColors(containerColor=MaterialTheme.colorScheme.error)) {
+                                Text("■  Завершить и сохранить")
+                            }
+                        }
+                    }
+                }
+            }) { pad ->
             LazyColumn(Modifier.fillMaxSize().padding(pad),contentPadding=PaddingValues(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
                 if(tab=="Главная") {
                 item {
-                    Text("Мой блокнот",style=MaterialTheme.typography.headlineSmall)
+                    Text("Мой блокнот",style=MaterialTheme.typography.titleLarge)
                     Spacer(Modifier.height(8.dp))
                     kinds.chunked(2).forEach { group ->
                         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
@@ -489,19 +537,16 @@ class MainActivity : ComponentActivity() {
                         Column(Modifier.fillMaxWidth().padding(16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
                             Text(if(mode=="idle") "Новая запись" else if(mode=="audio") "● Аудиозапись" else "● Диктовка",style=MaterialTheme.typography.titleLarge)
                             if(mode!="idle") Text(String.format(Locale.ROOT,"%02d:%02d",elapsed/60,elapsed%60),style=MaterialTheme.typography.headlineMedium)
-                            OutlinedTextField(value=if(mode=="idle") draft else listOf(draft,partial).filter { it.isNotBlank() }.joinToString(" "),onValueChange={ draft=it; rememberDraft() },readOnly=mode!="idle",label={Text(if(mode=="speech" || mode=="finishing") "Распознанный текст" else "Текст заметки")},placeholder={Text("Задача, расход, идея…")},minLines=3,modifier=Modifier.fillMaxWidth())
+                            OutlinedTextField(value=if(mode=="idle") draft else listOf(draft,partial).filter { it.isNotBlank() }.joinToString(" "),onValueChange={ draft=it; rememberDraft() },readOnly=mode!="idle",label={Text(if(mode=="speech" || mode=="finishing") "Распознанный текст" else "Текст заметки")},placeholder={Text("Задача, расход, идея…")},minLines=2,modifier=Modifier.fillMaxWidth())
                             OutlinedTextField(value=project,onValueChange={project=it;rememberDraft()},label={Text("Проект")},singleLine=true,modifier=Modifier.fillMaxWidth(),enabled=mode=="idle")
                             CategoryPicker(draftKind,true,mode=="idle") { draftKind=it; rememberDraft() }
                             if(mode=="idle") {
-                                Button(onClick={start("speech")},modifier=Modifier.fillMaxWidth().height(54.dp)) { Text("Начать диктовку") }
                                 OutlinedButton(onClick={start("audio")},modifier=Modifier.fillMaxWidth()) { Text("Записать аудио офлайн") }
                                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                                     OutlinedButton(onClick={ draft=localFormat(draft); if(draftKind=="Авто") draftKind=classify(draft); rememberDraft() },enabled=draft.isNotBlank(),modifier=Modifier.weight(1f)) { Text("Упорядочить") }
                                     OutlinedButton(onClick={consentEntry=null;consent=true},enabled=draft.isNotBlank()&&!aiBusy,modifier=Modifier.weight(1f)) { Text(if(aiBusy) "Обработка…" else "ИИ") }
                                 }
                                 Button(onClick={saveDraft()},enabled=draft.isNotBlank(),modifier=Modifier.fillMaxWidth()) { Text("Сохранить") }
-                            } else {
-                                Button(onClick={if(mode=="audio") finishAudio() else finishSpeech()},enabled=mode!="finishing",modifier=Modifier.fillMaxWidth().height(54.dp),colors=ButtonDefaults.buttonColors(containerColor=MaterialTheme.colorScheme.error)) { Text("Завершить и сохранить") }
                             }
                             Text(message,style=MaterialTheme.typography.bodySmall)
                         }
@@ -518,6 +563,7 @@ class MainActivity : ComponentActivity() {
                     OutlinedTextField(value=query,onValueChange={query=it},label={Text("Поиск по тексту и проекту")},singleLine=true,modifier=Modifier.fillMaxWidth())
                     if(tab=="Расходы") {
                         OutlinedButton(onClick={showReport=!showReport},modifier=Modifier.fillMaxWidth()) { Text(if(showReport) "К списку записей" else "Таблица расходов") }
+                        OutlinedButton(onClick={exportRows=filtered.toList();csvExport.launch("AI-Nottebook-expenses.csv")},enabled=filtered.isNotEmpty(),modifier=Modifier.fillMaxWidth()) { Text("Экспорт CSV для Excel") }
                         Text("Суммы подтверждаются при редактировании. Валюты не складываются между собой.",style=MaterialTheme.typography.bodySmall)
                     }
                     Text(message,style=MaterialTheme.typography.bodySmall)
@@ -600,6 +646,7 @@ class MainActivity : ComponentActivity() {
                 if(backupUri.isNotBlank()) TextButton(onClick={backupUri="";prefs.edit().remove("backup_uri").apply()}){Text("Отключить автокопирование")}
                 HorizontalDivider()
                 Text("Онлайн ИИ",style=MaterialTheme.typography.titleMedium)
+                Text(if(aiUrl.isBlank() || aiModel.isBlank()) "ИИ не настроен" else "Параметры ИИ заполнены (соединение ещё не проверено)",color=MaterialTheme.colorScheme.primary)
                 Text("Совместимый с Chat Completions HTTPS-сервис. Текст отправляется только по твоему подтверждению. Ключ не сохраняется.")
                 OutlinedTextField(value=aiUrl,onValueChange={aiUrl=it},label={Text("Полный HTTPS-адрес API")},singleLine=true)
                 OutlinedTextField(value=aiModel,onValueChange={aiModel=it},label={Text("Название модели")},singleLine=true)
@@ -650,12 +697,12 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun SummaryCard(label:String,value:String,modifier:Modifier=Modifier,enabled:Boolean=true,onClick:()->Unit) {
     OutlinedCard(onClick=onClick,modifier=modifier,enabled=enabled) {
-        Column(Modifier.fillMaxWidth().padding(14.dp)) {
+        Column(Modifier.fillMaxWidth().padding(10.dp)) {
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
                 Text(label,style=MaterialTheme.typography.titleSmall)
                 Text("›",color=MaterialTheme.colorScheme.primary)
             }
-            Text(value,style=MaterialTheme.typography.headlineMedium)
+            Text(value,style=MaterialTheme.typography.headlineSmall)
         }
     }
 }
