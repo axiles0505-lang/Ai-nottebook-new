@@ -57,6 +57,7 @@ import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
 private val kinds = listOf("Заметки", "Задачи", "Расходы", "Идеи")
+private val currencies = listOf("RUB","EUR","USD","AED","SAR","GBP","CHF","CNY","TRY","KZT","GEL","AMD","UZS","BYN","INR","JPY")
 private data class Entry(
     val id: String = UUID.randomUUID().toString(),
     val time: Long = System.currentTimeMillis(),
@@ -133,6 +134,7 @@ class MainActivity : ComponentActivity() {
     private var player: MediaPlayer? = null
     private var backupUri by mutableStateOf("")
     private var themeMode by mutableStateOf("Системная")
+    private var defaultCurrency by mutableStateOf("Не выбрана")
     private var projectNames by mutableStateOf(listOf("Личное"))
     private var expenseNames by mutableStateOf(listOf("Без категории","Материалы","Работы","Транспорт","Автомобиль","Прочее"))
     private var aiCheck by mutableStateOf("")
@@ -167,6 +169,7 @@ class MainActivity : ComponentActivity() {
         project = prefs.getString("draft_project","Личное") ?: "Личное"
         backupUri = prefs.getString("backup_uri","") ?: ""
         themeMode=prefs.getString("theme_mode","Системная") ?: "Системная"
+        defaultCurrency=prefs.getString("default_currency","Не выбрана") ?: "Не выбрана"
         projectNames=(prefs.getStringSet("projects",setOf("Личное")).orEmpty()+notes.map{it.project}+project+"Личное").distinct().sorted()
         expenseNames=(prefs.getStringSet("expense_categories",expenseNames.toSet()).orEmpty()+notes.map{it.expenseCategory}+"Без категории").distinct().sorted()
         aiUrl = prefs.getString("ai_url","") ?: ""
@@ -715,6 +718,10 @@ class MainActivity : ComponentActivity() {
                 OutlinedButton(onClick={settings=false;manage="Проекты"},modifier=Modifier.fillMaxWidth()) { Text("Проекты") }
                 OutlinedButton(onClick={settings=false;manage="Категории расходов"},modifier=Modifier.fillMaxWidth()) { Text("Категории расходов") }
                 HorizontalDivider()
+                Text("Валюта расходов",style=MaterialTheme.typography.titleMedium)
+                NamePicker("По умолчанию",defaultCurrency,listOf("Не выбрана")+currencies,true) { defaultCurrency=it; prefs.edit().putString("default_currency",it).apply() }
+                Text("Если валюта названа в диктовке, она имеет приоритет. Иначе предложим выбранную валюту для подтверждения. Старые расходы не меняются.",style=MaterialTheme.typography.bodySmall)
+                HorizontalDivider()
                 Text("Хранение",style=MaterialTheme.typography.titleMedium)
                 Text("Заметки и аудио хранятся на телефоне. Копии можно сохранять в файлы или выбранное облако.")
                 OutlinedButton(onClick={backup.launch("AI-Nottebook-backup.zip")},modifier=Modifier.fillMaxWidth()){Text("Экспорт резервной копии")}
@@ -785,7 +792,7 @@ class MainActivity : ComponentActivity() {
             }){Text("Применить")}},dismissButton={TextButton(onClick={aiResult=null}){Text("Отмена")}})
         }
         edit?.let { original ->
-            EditDialog(original,projectNames,expenseNames,onClose={edit=null},onSave={updated->notes=notes.map{if(it.id==updated.id)updated else it};persist();edit=null})
+            EditDialog(original,projectNames,expenseNames,defaultCurrency,onClose={edit=null},onSave={updated->notes=notes.map{if(it.id==updated.id)updated else it};persist();edit=null})
         }
         remove?.let { n ->
             AlertDialog(onDismissRequest={remove=null},title={Text("Удалить запись?")},text={Text("Запись исчезнет из блокнота. Ранее сделанные резервные копии не изменятся, кроме файла автокопирования.")},confirmButton={TextButton(onClick={notes=notes.filter{it.id!=n.id};persist();remove=null}){Text("Удалить")}},dismissButton={TextButton(onClick={remove=null}){Text("Отмена")}})
@@ -875,15 +882,15 @@ private fun CategoryPicker(value:String,auto:Boolean,enabled:Boolean,onPick:(Str
     }
 }
 @Composable
-private fun EditDialog(entry:Entry,projects:List<String>,expenseCategories:List<String>,onClose:()->Unit,onSave:(Entry)->Unit) {
+private fun EditDialog(entry:Entry,projects:List<String>,expenseCategories:List<String>,defaultCurrency:String,onClose:()->Unit,onSave:(Entry)->Unit) {
     var text by remember(entry.id){mutableStateOf(entry.text)}
     var category by remember(entry.id){mutableStateOf(entry.kind)}
     var project by remember(entry.id){mutableStateOf(entry.project)}
     var expenseCategory by remember(entry.id){mutableStateOf(entry.expenseCategory)}
     val suggestion=remember(entry.id){suggestExpense(entry.text)}
     var amount by remember(entry.id){mutableStateOf(entry.amount.ifBlank{suggestion.first})}
-    var currency by remember(entry.id){mutableStateOf(entry.currency.ifBlank{suggestion.second})}
-    val valid=category!="Расходы" || ((amount.isBlank()&&currency.isBlank()) || (amount.replace(',','.').toBigDecimalOrNull()?.signum()==1 && currency.trim().matches(Regex("[a-zA-Z]{3}"))))
+    var currency by remember(entry.id){mutableStateOf(entry.currency.ifBlank{suggestion.second.ifBlank{defaultCurrency.takeIf{it in currencies}.orEmpty()}})}
+    val valid=category!="Расходы" || (amount.isBlank() || (amount.replace(',','.').toBigDecimalOrNull()?.signum()==1 && currency.trim().matches(Regex("[a-zA-Z]{3}"))))
     AlertDialog(onDismissRequest=onClose,title={Text("Изменить запись")},text={
         Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)) {
             OutlinedTextField(value=text,onValueChange={text=it},label={Text("Текст")},minLines=3)
@@ -892,9 +899,11 @@ private fun EditDialog(entry:Entry,projects:List<String>,expenseCategories:List<
             if(category=="Расходы") {
                 NamePicker("Категория",expenseCategory,(expenseCategories+expenseCategory).distinct(),true){expenseCategory=it}
                 OutlinedTextField(value=amount,onValueChange={amount=it},label={Text("Сумма")},singleLine=true)
-                OutlinedTextField(value=currency,onValueChange={currency=it},label={Text("Валюта (RUB, EUR, USD)")},singleLine=true)
-                Text("Проверь предложенные сумму и валюту перед сохранением. Оставь оба поля пустыми, если данных недостаточно.",style=MaterialTheme.typography.bodySmall)
+                NamePicker("Валюта",currency.ifBlank{"Не выбрана"},(listOf("Не выбрана")+currencies+listOfNotNull(currency.takeIf{it.isNotBlank()})).distinct(),true){currency=if(it=="Не выбрана")"" else it}
+                OutlinedTextField(value=currency,onValueChange={currency=it},label={Text("Другой код валюты (ISO)")},singleLine=true)
+                if(entry.currency.isBlank() && suggestion.second.isBlank() && currency==defaultCurrency) Text("Предложена валюта из настроек.",style=MaterialTheme.typography.bodySmall)
+                Text("Проверь предложенные сумму и валюту перед сохранением. Оставь сумму пустой, если данных недостаточно.",style=MaterialTheme.typography.bodySmall)
             }
         }
-    },confirmButton={TextButton(enabled=valid&&text.isNotBlank(),onClick={onSave(entry.copy(text=text.trim(),kind=category,project=project.trim().ifBlank{"Личное"},amount=if(category=="Расходы")amount.replace(',','.').trim() else "",currency=if(category=="Расходы")currency.trim().uppercase(Locale.ROOT) else "",expenseCategory=if(category=="Расходы")expenseCategory else "Без категории"))}){Text("Сохранить")}},dismissButton={TextButton(onClick=onClose){Text("Отмена")}})
+    },confirmButton={TextButton(enabled=valid&&text.isNotBlank(),onClick={onSave(entry.copy(text=text.trim(),kind=category,project=project.trim().ifBlank{"Личное"},amount=if(category=="Расходы")amount.replace(',','.').trim() else "",currency=if(category=="Расходы" && amount.isNotBlank())currency.trim().uppercase(Locale.ROOT) else "",expenseCategory=if(category=="Расходы")expenseCategory else "Без категории"))}){Text("Сохранить")}},dismissButton={TextButton(onClick=onClose){Text("Отмена")}})
 }
