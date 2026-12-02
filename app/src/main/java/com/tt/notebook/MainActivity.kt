@@ -484,6 +484,45 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun transcribeAudio(entry:Entry) {
+        if(aiBusy) return
+        if(!aiUrl.startsWith("https://api.openai.com/") || aiToken.isBlank()) {
+            message="Для расшифровки настрой OpenAI и введи API-ключ."; return
+        }
+        val file=File(audioDir,entry.audio)
+        if(!file.isFile || file.length()==0L) { message="Аудиофайл отсутствует."; return }
+        if(file.length()>24L*1024*1024) { message="Файл больше 24 МБ. Запиши более короткий фрагмент."; return }
+        val token=aiToken.trim()
+        aiBusy=true; aiSource=entry.text.trim(); aiTargetId=entry.id
+        message="Расшифровываю аудио…"
+        io.execute {
+            var c:HttpsURLConnection?=null
+            try {
+                val boundary="TT"+UUID.randomUUID().toString()
+                c=URL("https://api.openai.com/v1/audio/transcriptions").openConnection() as HttpsURLConnection
+                c.instanceFollowRedirects=false; c.requestMethod="POST"; c.connectTimeout=20000; c.readTimeout=120000; c.doOutput=true
+                c.setRequestProperty("Authorization","Bearer "+token)
+                c.setRequestProperty("Content-Type","multipart/form-data; boundary="+boundary)
+                c.setChunkedStreamingMode(8192)
+                c.outputStream.use { out ->
+                    fun write(s:String) { out.write(s.toByteArray(Charsets.UTF_8)) }
+                    write("--"+boundary+"\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nwhisper-1\r\n")
+                    write("--"+boundary+"\r\nContent-Disposition: form-data; name=\"file\"; filename=\"audio.m4a\"\r\nContent-Type: audio/mp4\r\n\r\n")
+                    file.inputStream().use{it.copyTo(out)}
+                    write("\r\n--"+boundary+"--\r\n")
+                }
+                if(c.responseCode !in 200..299) error("HTTP "+c.responseCode)
+                val transcript=JSONObject(c.inputStream.bufferedReader().use{it.readText()}).getString("text").trim()
+                require(transcript.isNotBlank())
+                handler.post {
+                    aiCategory=entry.kind; aiProject=""; aiAmount=""; aiCurrency=""
+                    aiResult=transcript; aiBusy=false; message="Расшифровка готова. Проверь текст. Аудио сохранено."
+                }
+            } catch(_:Exception) { handler.post { aiBusy=false; message="Не удалось расшифровать аудио. Запись сохранена." } }
+            finally { c?.disconnect() }
+        }
+    }
+
     private fun processAi(entry:Entry?=null) {
         val original=(entry?.text ?: draft).trim()
         if(original.isBlank() || aiBusy) return
@@ -531,6 +570,8 @@ class MainActivity : ComponentActivity() {
         var showReport by remember { mutableStateOf(false) }
         var query by remember { mutableStateOf("") }
         var settings by remember { mutableStateOf(false) }
+        var settingsPage by remember { mutableStateOf("") }
+        var audioConsent by remember { mutableStateOf<Entry?>(null) }
         var manage by remember { mutableStateOf("") }
         var expandedEntry by rememberSaveable { mutableStateOf(false) }
         var advancedAi by remember { mutableStateOf(false) }
@@ -579,11 +620,11 @@ class MainActivity : ComponentActivity() {
         LaunchedEffect(mode) { while(mode!="idle") { now=System.currentTimeMillis(); delay(500) } }
         val elapsed=((now-startedAt)/1000).coerceAtLeast(0)
         val filtered=notes.filter { (tab=="Поиск" || it.kind==tab) && (query.isBlank() || (it.text+" "+it.project+" "+it.currency+" "+it.kind+" "+it.amount+" "+it.expenseCategory).contains(query,true)) && (projectFilter=="Все проекты" || it.project==projectFilter) && (expenseFilter=="Все категории" || it.expenseCategory==expenseFilter) }
-        Scaffold(topBar={ TopAppBar(title={ Column { Text("AI Nottebook"); Text(if(tab=="Главная") "Умный блокнот · 0.5" else tab,style=MaterialTheme.typography.labelSmall) } },
+        Scaffold(topBar={ TopAppBar(title={ Column { Text("AI Nottebook"); Text(if(tab=="Главная") "Умный блокнот · 0.6" else tab,style=MaterialTheme.typography.labelSmall) } },
             navigationIcon={ if(tab!="Главная") TextButton(onClick={openSection("Главная")}) { Text("‹") } },
             actions={
                 IconButton(onClick={ openSection("Поиск") },enabled=mode=="idle") { ToolbarSymbol(false) }
-                IconButton(onClick={ settings=true },enabled=mode=="idle") { ToolbarSymbol(true) }
+                IconButton(onClick={ settingsPage=""; settings=true },enabled=mode=="idle") { ToolbarSymbol(true) }
             }) },
             bottomBar={
                 Surface(shadowElevation=4.dp) {
@@ -640,6 +681,31 @@ class MainActivity : ComponentActivity() {
                                 if(draft.isBlank()) TextButton(onClick={expandedEntry=false}) { Text("Свернуть") }
                             }
                             Text(message,style=MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+                if(mode=="idle" && !expandedEntry && draft.isBlank()) {
+                    item {
+                        Text("Задачи в работе",style=MaterialTheme.typography.titleMedium)
+                        val tasks=notes.filter { it.kind=="Задачи" && !it.done }.take(3)
+                        if(tasks.isEmpty()) Text("Нет открытых задач.",style=MaterialTheme.typography.bodySmall)
+                        tasks.forEach { n ->
+                            Row(verticalAlignment=Alignment.CenterVertically) {
+                                Checkbox(checked=n.done,onCheckedChange={v->notes=notes.map{if(it.id==n.id)it.copy(done=v) else it};persist()})
+                                Text(n.text,Modifier.weight(1f),maxLines=2,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                                TextButton(onClick={edit=n}) { Text("›") }
+                            }
+                        }
+                    }
+                    item { Text("Последние записи",style=MaterialTheme.typography.titleMedium) }
+                    if(notes.isEmpty()) item { Text("Пока нет записей.",style=MaterialTheme.typography.bodySmall) }
+                    items(notes.take(5),key={it.id}) { n ->
+                        OutlinedCard(Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(12.dp)) {
+                                Text(n.kind+" · "+n.project,style=MaterialTheme.typography.labelSmall)
+                                Text(n.text,maxLines=2,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                                TextButton(onClick={openSection(n.kind);edit=n}) { Text("Открыть") }
+                            }
                         }
                     }
                 }
@@ -723,6 +789,7 @@ class MainActivity : ComponentActivity() {
                                 TextButton(onClick={play(n)}) { Text("Воспроизвести") }
                                 TextButton(onClick={stopPlayer()}) { Text("Стоп") }
                             }
+                            if(n.audio.isNotBlank()) OutlinedButton(onClick={audioConsent=n},enabled=!aiBusy&&mode=="idle") { Text("Преобразовать аудио в текст") }
                             Row {
                                 TextButton(onClick={edit=n}){Text("Изменить")}
                                 TextButton(onClick={consentEntry=n;consent=true},enabled=!aiBusy&&mode=="idle"){Text("ИИ")}
@@ -735,17 +802,27 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        if(settings) AlertDialog(onDismissRequest={settings=false},title={Text("Настройки")},text={
+        if(settings) AlertDialog(onDismissRequest={if(settingsPage.isBlank())settings=false else settingsPage=""},title={Text(settingsPage.ifBlank{"Настройки"})},text={
             Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(9.dp)) {
+                if(settingsPage.isBlank()) {
+                    listOf("Оформление","Проекты и категории","Валюта расходов","Хранение","Онлайн ИИ").forEach { page ->
+                        OutlinedButton(onClick={settingsPage=page},modifier=Modifier.fillMaxWidth()) { Text(page+"   ›") }
+                    }
+                } else when(settingsPage) {
+                    "Оформление" -> {
                 Text("Оформление",style=MaterialTheme.typography.titleMedium)
                 NamePicker("Тема",themeMode,listOf("Системная","Светлая","Тёмная"),true) { themeMode=it; prefs.edit().putString("theme_mode",it).apply() }
+                    }
+                    "Проекты и категории" -> {
                 OutlinedButton(onClick={settings=false;manage="Проекты"},modifier=Modifier.fillMaxWidth()) { Text("Проекты") }
                 OutlinedButton(onClick={settings=false;manage="Категории расходов"},modifier=Modifier.fillMaxWidth()) { Text("Категории расходов") }
-                HorizontalDivider()
+                    }
+                    "Валюта расходов" -> {
                 Text("Валюта расходов",style=MaterialTheme.typography.titleMedium)
                 NamePicker("По умолчанию",defaultCurrency,listOf("Не выбрана")+currencies,true) { defaultCurrency=it; prefs.edit().putString("default_currency",it).apply() }
                 Text("Если валюта названа в диктовке, она имеет приоритет. Иначе предложим выбранную валюту для подтверждения. Старые расходы не меняются.",style=MaterialTheme.typography.bodySmall)
-                HorizontalDivider()
+                    }
+                    "Хранение" -> {
                 Text("Хранение",style=MaterialTheme.typography.titleMedium)
                 Text("Заметки и аудио хранятся на телефоне. Копии можно сохранять в файлы или выбранное облако.")
                 OutlinedButton(onClick={backup.launch("AI-Nottebook-backup.zip")},modifier=Modifier.fillMaxWidth()){Text("Экспорт резервной копии")}
@@ -753,10 +830,11 @@ class MainActivity : ComponentActivity() {
                 OutlinedButton(onClick={cloud.launch("AI-Nottebook-sync.zip")},modifier=Modifier.fillMaxWidth()){Text("Выбрать файл автокопирования")}
                 Text(if(backupUri.isBlank()) "Автокопирование отключено" else "Автокопирование включено при изменении записей",style=MaterialTheme.typography.bodySmall)
                 if(backupUri.isNotBlank()) TextButton(onClick={backupUri="";prefs.edit().remove("backup_uri").apply()}){Text("Отключить автокопирование")}
-                HorizontalDivider()
+                    }
+                    "Онлайн ИИ" -> {
                 Text("Онлайн ИИ",style=MaterialTheme.typography.titleMedium)
                 Text("Выбери провайдера. Для личного тестирования нужен отдельный API-ключ; подписка ChatGPT не включает API. Ключ хранится только до закрытия приложения.",style=MaterialTheme.typography.bodySmall)
-                OutlinedButton(onClick={aiUrl="https://api.openai.com/v1/chat/completions";aiModel="gpt-4.1-mini";aiToken="";aiCheck="";advancedAi=false},modifier=Modifier.fillMaxWidth(),enabled=!checkingAi) { Text("Настроить OpenAI") }
+                OutlinedButton(onClick={aiUrl="https://api.openai.com/v1/chat/completions";aiModel="gpt-4.1-mini";aiCheck="";advancedAi=false},modifier=Modifier.fillMaxWidth(),enabled=!checkingAi) { Text("Настроить OpenAI") }
                 TextButton(onClick={advancedAi=!advancedAi},enabled=!checkingAi) { Text(if(advancedAi)"Скрыть дополнительные настройки" else "Другой сервис / модель") }
                 if(advancedAi || (aiUrl.isNotBlank() && aiUrl!="https://api.openai.com/v1/chat/completions")) {
                     OutlinedTextField(value=aiUrl,onValueChange={aiUrl=it;aiCheck="";aiToken=""},label={Text("HTTPS-адрес API")},singleLine=true,enabled=!checkingAi)
@@ -768,8 +846,10 @@ class MainActivity : ComponentActivity() {
                 Text(aiCheck.ifBlank{"Подключение не проверено"},style=MaterialTheme.typography.bodySmall)
                 Text("Проверка отправляет только тестовое сообщение; личные записи отправляются исключительно после подтверждения.",style=MaterialTheme.typography.bodySmall)
                 Text("Распознавание Android может использовать интернет. Для полностью локальной записи выбирай «Аудио офлайн».",style=MaterialTheme.typography.bodySmall)
+                    }
+                }
             }
-        },confirmButton={TextButton(onClick={prefs.edit().putString("ai_url",aiUrl.trim()).putString("ai_model",aiModel.trim()).apply();aiUrl=aiUrl.trim();aiModel=aiModel.trim();settings=false}){Text("Готово")}})
+        },confirmButton={TextButton(onClick={prefs.edit().putString("ai_url",aiUrl.trim()).putString("ai_model",aiModel.trim()).apply();aiUrl=aiUrl.trim();aiModel=aiModel.trim();if(settingsPage.isBlank())settings=false else settingsPage=""}){Text(if(settingsPage.isBlank()) "Готово" else "Назад")}})
         if(manage.isNotBlank()) {
             val projects=manage=="Проекты"
             val reserved=if(projects)"Личное" else "Без категории"
@@ -784,6 +864,7 @@ class MainActivity : ComponentActivity() {
                 persist()
             })
         }
+        audioConsent?.let { n -> AlertDialog(onDismissRequest={audioConsent=null},title={Text("Расшифровать аудио?")},text={Text("Аудиофайл будет отправлен в OpenAI. Исходная запись останется на телефоне. Результат можно проверить перед применением.")},confirmButton={TextButton(onClick={audioConsent=null;transcribeAudio(n)}){Text("Отправить")}},dismissButton={TextButton(onClick={audioConsent=null}){Text("Отмена")}}) }
         if(consent) AlertDialog(onDismissRequest={consent=false},title={Text("Обработать текст ИИ?")},text={Text("Черновик будет отправлен на настроенный HTTPS-сервис. Аудио не отправляется. Результат нужно проверить перед сохранением.")},confirmButton={TextButton(onClick={consent=false;processAi(consentEntry);consentEntry=null}){Text("Отправить")}},dismissButton={TextButton(onClick={consent=false}){Text("Отмена")}})
         aiResult?.let { result ->
             AlertDialog(onDismissRequest={aiResult=null},title={Text("Предложение ИИ")},text={
@@ -868,10 +949,10 @@ private fun ManageNames(title:String,values:List<String>,reserved:String,onClose
 
 @Composable
 private fun BrandSplash() {
-    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF080B0F),Color(0xFF1D242C),Color(0xFF080B0F)))),contentAlignment=Alignment.Center) {
+    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF06080B),Color(0xFF20252D),Color(0xFF090C11)))),contentAlignment=Alignment.Center) {
         Image(painterResource(R.drawable.tt_waves),contentDescription=null,modifier=Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(170.dp),contentScale=androidx.compose.ui.layout.ContentScale.FillBounds)
         Column(horizontalAlignment=Alignment.CenterHorizontally,modifier=Modifier.padding(24.dp)) {
-            Image(painter=painterResource(R.drawable.tt_mark),contentDescription="TT",modifier=Modifier.size(264.dp))
+            Image(painter=painterResource(R.drawable.tt_mark),contentDescription="TT",modifier=Modifier.size(310.dp))
             Spacer(Modifier.height(20.dp))
             Text("AI Nottebook",color=Color(0xFFE6E8EB),fontSize=34.sp,fontWeight=FontWeight.SemiBold,textAlign=TextAlign.Center)
             Spacer(Modifier.height(16.dp))
