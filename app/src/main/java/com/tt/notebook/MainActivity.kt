@@ -96,7 +96,7 @@ private fun classify(text: String): String {
     }
 }
 private fun suggestExpense(text:String):Pair<String,String> {
-    val r=Regex("""(?i)(?<![\d.,])(\d+(?:[.,]\d+)?)(?:\s*(тыс(?:яч[аи]?)?\.?|млн|миллион(?:а|ов)?))?\s*(₽|€|\$|руб(?:лей|ля|ль)?\.?|евро|доллар(?:а|ов)?|RUB|EUR|USD)(?![\p{L}])""")
+    val r=Regex("""(?i)(?<![\d.,])(\d+(?:[.,]\d+)?)(?:\s*(тыс(?:яч[аи]?)?\.?|млн|миллион(?:а|ов)?))?\s*(₽|€|\$|£|руб(?:лей|ля|ль)?\.?|евро|доллар(?:а|ов)?|дирхам(?:а|ов)?|риал(?:а|ов)?|фунт(?:а|ов)?|франк(?:а|ов)?|юан(?:ь|я|ей)|лир(?:а|ы)?|тенге|лари|драм(?:а|ов)?|сум(?:а|ов)?|рупи(?:я|й|и)|иен(?:а|ы)?|RUB|EUR|USD|AED|SAR|GBP|CHF|CNY|TRY|KZT|GEL|AMD|UZS|BYN|INR|JPY)(?![\p{L}])""")
     val hits=r.findAll(text).toList()
     if(hits.size!=1) return "" to ""
     val m=hits[0]
@@ -104,7 +104,25 @@ private fun suggestExpense(text:String):Pair<String,String> {
     val unit=m.groupValues[2].lowercase(Locale.ROOT)
     val multiplier=when { unit.startsWith("тыс")->1000; unit.startsWith("млн")||unit.startsWith("миллион")->1000000; else->1 }
     val raw=m.groupValues[3].lowercase(Locale.ROOT)
-    val currency=when { raw=="₽"||raw=="rub"||raw.startsWith("руб")->"RUB"; raw=="€"||raw=="eur"||raw=="евро"->"EUR"; else->"USD" }
+    val currency=when {
+        raw.uppercase(Locale.ROOT) in currencies -> raw.uppercase(Locale.ROOT)
+        raw=="₽"||raw.startsWith("руб")->"RUB"
+        raw=="€"||raw=="евро"->"EUR"
+        raw=="$"||raw.startsWith("доллар")->"USD"
+        raw=="£"||raw.startsWith("фунт")->"GBP"
+        raw.startsWith("дирхам")->"AED"
+        raw.startsWith("риал")->"SAR"
+        raw.startsWith("франк")->"CHF"
+        raw.startsWith("юан")->"CNY"
+        raw.startsWith("лир")->"TRY"
+        raw=="тенге"->"KZT"
+        raw=="лари"->"GEL"
+        raw.startsWith("драм")->"AMD"
+        raw.startsWith("сум")->"UZS"
+        raw.startsWith("рупи")->"INR"
+        raw.startsWith("иен")->"JPY"
+        else -> return "" to ""
+    }
     return number.multiply(java.math.BigDecimal(multiplier)).stripTrailingZeros().toPlainString() to currency
 }
 private fun localFormat(text: String): String {
