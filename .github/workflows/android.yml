@@ -2,7 +2,7 @@ name: Build Android APK
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [feature/garmin-health]
     paths:
       - 'source.zip.b64'
       - 'app/**'
@@ -23,11 +23,55 @@ jobs:
       - name: Set AI Nottebook identity and version
         working-directory: project
         run: |
-          sed -i 's/applicationId = "com.tt.notebook"/applicationId = "com.tt.ainottebook"/' app/build.gradle.kts
-          sed -i 's/versionCode = 1/versionCode = 3/; s/versionName = "0.1.0"/versionName = "0.3.0"/' app/build.gradle.kts
+          sed -i 's/applicationId = "com.tt.notebook"/applicationId = "com.tt.ainottebook.healthtest"/' app/build.gradle.kts
+          sed -i 's/versionCode = 1/versionCode = 4/; s/versionName = "0.1.0"/versionName = "0.4.0"/' app/build.gradle.kts
           sed -i 's/android:name="\.MainActivity"/android:name="com.tt.notebook.MainActivity"/' app/src/main/AndroidManifest.xml
           sed -i 's/TT Notebook/AI Nottebook/g' app/src/main/AndroidManifest.xml
-          grep -F 'applicationId = "com.tt.ainottebook"' app/build.gradle.kts
+          grep -F 'applicationId = "com.tt.ainottebook.healthtest"' app/build.gradle.kts
+      - name: Enable experimental local health module
+        working-directory: project
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          p = Path("app/build.gradle.kts")
+          s = p.read_text()
+          assert "dependencies {" in s
+          s = s.replace("dependencies {", 'dependencies {\n    implementation("androidx.health.connect:connect-client:1.1.0-alpha11")', 1)
+          p.write_text(s)
+          p = Path("app/src/main/AndroidManifest.xml")
+          ns = "http://schemas.android.com/apk/res/android"
+          ET.register_namespace("android", ns)
+          tree = ET.parse(p)
+          root = tree.getroot()
+          a = lambda name: "{"+ns+"}"+name
+          app = root.find("application")
+          assert app is not None
+          app.set(a("label"), "AI Notebook Health Test")
+          for permission in ("READ_STEPS", "READ_HEART_RATE", "READ_SLEEP"):
+              root.insert(0, ET.Element("uses-permission", {a("name"): "android.permission.health."+permission}))
+          queries = root.find("queries")
+          if queries is None:
+              queries = ET.Element("queries")
+              root.insert(0, queries)
+          ET.SubElement(queries, "package", {a("name"): "com.google.android.apps.healthdata"})
+          ET.SubElement(app, "activity", {a("name"): "com.tt.notebook.GarminHealthActivity", a("exported"): "false"})
+          privacy = ET.SubElement(app, "activity", {a("name"): "com.tt.notebook.HealthPrivacyActivity", a("exported"): "true"})
+          filt = ET.SubElement(privacy, "intent-filter")
+          ET.SubElement(filt, "action", {a("name"): "androidx.health.ACTION_SHOW_PERMISSIONS_RATIONALE"})
+          alias = ET.SubElement(app, "activity-alias", {a("name"): "com.tt.notebook.ViewHealthPermissionUsage", a("exported"): "true", a("targetActivity"): "com.tt.notebook.HealthPrivacyActivity", a("permission"): "android.permission.START_VIEW_PERMISSION_USAGE"})
+          filt = ET.SubElement(alias, "intent-filter")
+          ET.SubElement(filt, "action", {a("name"): "android.intent.action.VIEW_PERMISSION_USAGE"})
+          ET.SubElement(filt, "category", {a("name"): "android.intent.category.HEALTH_PERMISSIONS"})
+          tree.write(p, encoding="utf-8", xml_declaration=True)
+          p = Path("app/src/main/java/com/tt/notebook/MainActivity.kt")
+          s = p.read_text()
+          anchor = 'if(tab=="Главная") {'
+          assert s.count(anchor) == 1
+          s = s.replace(anchor, anchor+'\n                    item { OutlinedButton(onClick={ startActivity(Intent(this@MainActivity, GarminHealthActivity::class.java)) },enabled=mode=="idle",modifier=Modifier.fillMaxWidth()) { Text("Здоровье · Garmin") } }', 1)
+          s = s.replace("Личный и рабочий блокнот · 0.3", "Личный и рабочий блокнот · 0.4 Health")
+          p.write_text(s)
+          PY
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -43,12 +87,12 @@ jobs:
           APK=project/app/build/outputs/apk/debug/app-debug.apk
           TOOLS=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
           "$TOOLS/aapt" dump badging "$APK" | tee apk-info.txt
-          grep -F "package: name='com.tt.ainottebook' versionCode='3' versionName='0.3.0'" apk-info.txt
+          grep -F "package: name='com.tt.ainottebook.healthtest' versionCode='4' versionName='0.4.0'" apk-info.txt
           "$TOOLS/apksigner" verify --verbose "$APK"
           mkdir -p dist
-          cp "$APK" dist/AI-Nottebook-0.3.apk
+          cp "$APK" dist/AI-Nottebook-0.4-health.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: ai-nottebook-0.3-apk
-          path: dist/AI-Nottebook-0.3.apk
+          name: ai-nottebook-0.4-health-apk
+          path: dist/AI-Nottebook-0.4-health.apk
           if-no-files-found: error
