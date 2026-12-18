@@ -215,7 +215,9 @@ class MainActivity : ComponentActivity() {
                 override fun onBufferReceived(buffer: ByteArray?) {}
                 override fun onEndOfSpeech() { if(g==generation && mode=="speech") message="Обрабатываю фрагмент…" }
                 override fun onPartialResults(results: Bundle?) {
-                    if(g==generation) partial=results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
+                    if (g != generation) return
+                    val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                    if (!text.isNullOrBlank()) partial = text
                 }
                 override fun onResults(results: Bundle?) {
                     if(g!=generation || mode !in listOf("speech","finishing")) return
@@ -225,7 +227,7 @@ class MainActivity : ComponentActivity() {
                 }
                 override fun onError(error: Int) {
                     if(g!=generation || mode !in listOf("speech","finishing")) return
-                    if(mode=="finishing") { appendText(partial); partial=""; closeSpeech(); return }
+                    if(mode=="finishing") { closeSpeech(); return }
                     if(error==SpeechRecognizer.ERROR_NO_MATCH || error==SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
                         appendText(partial); partial=""; errors=0; scheduleSpeech(220)
                     } else if(error==SpeechRecognizer.ERROR_RECOGNIZER_BUSY || error==SpeechRecognizer.ERROR_CLIENT || error==SpeechRecognizer.ERROR_NETWORK || error==SpeechRecognizer.ERROR_NETWORK_TIMEOUT || error==SpeechRecognizer.ERROR_SERVER) {
@@ -233,7 +235,7 @@ class MainActivity : ComponentActivity() {
                         if(errors<=3) scheduleSpeech(700L*errors)
                         else { closeSpeech(); message="Сервис распознавания недоступен. Текст сохранён, можно записать аудио офлайн." }
                     } else {
-                        appendText(partial); partial=""; closeSpeech(); message="Распознавание остановлено (код $error). Полученный текст сохранён."
+                        closeSpeech(); message="Распознавание остановлено (код $error)."
                     }
                 }
                 override fun onEvent(eventType:Int,params:Bundle?) {}
@@ -260,11 +262,12 @@ class MainActivity : ComponentActivity() {
         mode="finishing"; message="Завершаю и сохраняю…"
         val token=generation
         try { speech?.stopListening() } catch(_:Exception) { closeSpeech(); return }
-        handler.postDelayed({ if(mode=="finishing" && generation==token) { appendText(partial); partial=""; closeSpeech() } },2500)
+        handler.postDelayed({ if(mode=="finishing" && generation==token) closeSpeech() },2500)
     }
     private fun closeSpeech() {
         generation++
         speech?.destroy(); speech=null
+        appendText(partial)
         mode="idle"; partial=""; awake(false)
         if(draft.isNotBlank()) saveDraft() else message="Диктовка завершена. Текст не получен."
     }
@@ -314,7 +317,7 @@ class MainActivity : ComponentActivity() {
     private fun stopPlayer() { player?.release(); player=null }
     override fun onStop() {
         super.onStop()
-        if(mode=="speech" || mode=="finishing") { appendText(partial); closeSpeech() }
+        if(mode=="speech" || mode=="finishing") closeSpeech()
         if(mode=="audio") finishAudio()
         stopPlayer()
         rememberDraft()
