@@ -160,6 +160,48 @@ class GarminHealthActivity : ComponentActivity() {
     private lateinit var coverage: LinearLayout
     private val todayNights=mutableMapOf<Provider,Night>()
     private var readFinished=false
+    // One date, two origins: never add duplicate wearable measurements.
+    private fun renderCombinedOverview(today: LocalDate) {
+        val date=today.minusDays(1)
+        val g=sourceResults[Provider.GARMIN]?.days?.firstOrNull{it.date==date}
+        val w=sourceResults[Provider.WHOOP]?.days?.firstOrNull{it.date==date}
+        val c=card()
+        daily.addView(c)
+        c.addView(label("Общий обзор",22f,ink,true))
+        c.addView(label(date.format(DateTimeFormatter.ofPattern("dd.MM.yyyy"))+" · Garmin + WHOOP",13f,muted))
+        val fields=listOf<Triple<String,String,(Day)->Long?>>(
+            Triple("Сон по фазам","мин"){it.night?.asleep},
+            Triple("Средний пульс","уд/мин"){it.pulse},
+            Triple("Пульс покоя","уд/мин"){it.resting},
+            Triple("Шаги","шагов"){it.steps},
+            Triple("SpO₂","%"){it.oxygen},
+            Triple("HRV (RMSSD)","мс"){it.hrv}
+        )
+        for(pair in fields.chunked(2)) {
+            val row=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL}
+            for((name,unit,metric) in pair) {
+                val tile=column().apply{
+                    background=rounded(bg,14)
+                    setPadding(dp(10),dp(10),dp(10),dp(10))
+                }
+                tile.addView(label(name,13f,muted,true))
+                val gv=g?.let(metric)
+                val wv=w?.let(metric)
+                val value=gv?:wv
+                tile.addView(label(value?.let{display(it.toDouble(),unit)}?:"—",20f,if(value==null)muted else teal,true))
+                tile.addView(label(when{
+                    gv!=null && wv!=null -> "Garmin · WHOOP: "+display(wv.toDouble(),unit)
+                    gv!=null -> "Garmin"
+                    wv!=null -> "WHOOP"
+                    else -> "Нет записи"
+                },11f,muted))
+                row.addView(tile,LinearLayout.LayoutParams(0,-1,1f).apply{setMargins(dp(3),dp(5),dp(3),dp(5))})
+            }
+            c.addView(row)
+        }
+        c.addView(label("При двух записях основное значение Garmin, WHOOP показан отдельно. Отсутствие записи не означает нулевое значение.",12f,muted))
+    }
+
     private fun renderDaily() {
         daily.removeAllViews()
         coverage.removeAllViews()
@@ -170,6 +212,7 @@ class GarminHealthActivity : ComponentActivity() {
         c.addView(label("Утренний обзор",22f,ink,true))
         c.addView(label(today.format(fmt)+" · данные двух источников отдельно",13f,muted))
         if(!readFinished){c.addView(label("Обнови данные для сводки.",14f,muted));return}
+        renderCombinedOverview(today)
         fun value(n:Long?,unit:String)=n?.let{display(it.toDouble(),unit)}?:"нет данных"
         Provider.values().forEach { p ->
             val days=sourceResults[p]?.days.orEmpty()
