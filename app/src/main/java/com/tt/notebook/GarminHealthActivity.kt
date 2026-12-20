@@ -160,6 +160,9 @@ class GarminHealthActivity : ComponentActivity() {
     private lateinit var coverage: LinearLayout
     private val todayNights=mutableMapOf<Provider,Night>()
     private var readFinished=false
+    private var syncMessage: String? = null
+    private var grantedMetricCount: Int? = null
+    private lateinit var permissionStatus: TextView
     // One date, two origins: never add duplicate wearable measurements.
     private fun renderCombinedOverview(today: LocalDate) {
         val date=today.minusDays(1)
@@ -266,10 +269,11 @@ class GarminHealthActivity : ComponentActivity() {
         updateModel()
         snapshot=result?.days.orEmpty()
         val count=snapshot.take(7).count(::hasData)
-        report.text=if(result==null) "Источник: "+provider.title+" · записи ещё не прочитаны."
+        report.text=syncMessage ?: if(result==null) "Источник: "+provider.title+" · записи ещё не прочитаны."
           else "Дни с данными: $count из 7.\nИсточник записей: "+provider.title+
             (if(count==0) "\nНет записей. Проверь синхронизацию в Health Connect." else "")+
             (if(result.errors.isEmpty()) "" else "\nНе удалось прочитать: "+result.errors.joinToString())
+        permissionStatus.text=grantedMetricCount?.let{"Разрешения на чтение: $it/${permissions.size}"} ?: "Разрешения ещё не проверены"
         sourceStatus.text=Provider.values().joinToString("   ·   ") { p ->
             p.title+": "+(sourceResults[p]?.let{r-> r.days.take(7).count(::hasData).toString()+"/7 дней"} ?: "не прочитан")
         }
@@ -495,6 +499,17 @@ class GarminHealthActivity : ComponentActivity() {
         PermissionController.createRequestPermissionResultContract()
     ) { load() }
 
+    private fun openReadPermissions() {
+        if(!refresh.isEnabled) return
+        try {
+            if(HealthConnectClient.getSdkStatus(this)==HealthConnectClient.SDK_AVAILABLE) request.launch(permissions)
+            else { syncMessage="Health Connect недоступен. Проверь системные настройки."; showProvider() }
+        } catch(e: Exception) {
+            syncMessage="Не удалось открыть разрешения. Открой Health Connect в настройках Android."
+            showProvider()
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.statusBarColor = bg
@@ -526,6 +541,9 @@ class GarminHealthActivity : ComponentActivity() {
         status.addView(label("СИНХРОНИЗАЦИЯ",12f,teal,true))
         report = label("Читаю данные…",14f,ink).apply { setTextIsSelectable(true) }
         status.addView(report)
+        permissionStatus=label("Разрешения ещё не проверены",12f,muted)
+        status.addView(permissionStatus)
+        status.addView(action("Разрешения Health Connect",false){openReadPermissions()})
         refresh = action("Обновить данные",true) { load() }
         status.addView(refresh)
         overview.addView(status)
@@ -604,8 +622,7 @@ class GarminHealthActivity : ComponentActivity() {
         settings.addView(deviceCard)
         updateModel()
         settings.addView(action("Разрешения Health Connect",true) {
-            if(HealthConnectClient.getSdkStatus(this) == HealthConnectClient.SDK_AVAILABLE) request.launch(permissions)
-            else report.text = "Health Connect недоступен."
+            navigate(0); openReadPermissions()
         })
         settings.addView(action("Обновить данные",false) { navigate(0); load() })
         settings.addView(action("Настроить сервер ИИ",false){configureAi()})
@@ -690,6 +707,8 @@ class GarminHealthActivity : ComponentActivity() {
     private fun load() {
         if (!::report.isInitialized || !refresh.isEnabled) return
         refresh.isEnabled = false
+        syncMessage="Читаю данные…"
+        grantedMetricCount=null
         snapshot=emptyList(); render(snapshot); insightText.text="Загрузка…"
         sourceResults.clear(); todayNights.clear(); readFinished=false; detectedModels=emptyList(); updateModel()
         renderDaily()
@@ -699,13 +718,15 @@ class GarminHealthActivity : ComponentActivity() {
         scope.launch {
             try {
                 if (HealthConnectClient.getSdkStatus(this@GarminHealthActivity) != HealthConnectClient.SDK_AVAILABLE) {
-                    report.text = "Health Connect недоступен на этом устройстве."
+                    syncMessage = "Health Connect недоступен на этом устройстве. Проверь системные настройки."
                     return@launch
                 }
                 val client = HealthConnectClient.getOrCreate(this@GarminHealthActivity)
                 val granted = client.permissionController.getGrantedPermissions()
+                grantedMetricCount=permissions.count{it in granted}
+                permissionStatus.text="Разрешения на чтение: $grantedMetricCount/${permissions.size}"
                 fun allowed(type: KClass<out Record>) = HealthPermission.getReadPermission(type) in granted
-                if(permissions.none { it in granted }) { report.text="Открой Настройки и предоставь разрешения."; return@launch }
+                if(permissions.none { it in granted }) { syncMessage="Нет разрешений на чтение. Нажми «Разрешения Health Connect»."; return@launch }
                 val zone=ZoneId.systemDefault()
                 val today=LocalDate.now(zone)
                 val from=today.minusDays(29).atStartOfDay(zone).toInstant()
@@ -771,10 +792,11 @@ class GarminHealthActivity : ComponentActivity() {
                 sourceResults[p]=SourceResult(days,models.toList().sorted(),errors.toList())
                 }
                 readFinished=true
+                syncMessage=null
                 showProvider()
             } catch(e:CancellationException){throw e}
-              catch(e:Exception){report.text="Ошибка чтения ("+e.javaClass.simpleName+"). Проверь разрешения."}
-            finally{refresh.isEnabled=true; if(snapshot.isEmpty()) insightText.text="Нет данных для отчёта."}
+              catch(e:Exception){syncMessage="Ошибка чтения ("+e.javaClass.simpleName+"). Проверь разрешения и повтори."}
+            finally{refresh.isEnabled=true; if(syncMessage!=null) showProvider(); if(snapshot.isEmpty()) insightText.text="Нет данных для отчёта."}
         }
     }
 
