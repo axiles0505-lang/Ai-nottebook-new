@@ -195,6 +195,7 @@ class GarminHealthActivity : ComponentActivity() {
     private fun autoRefreshEnabled() = localSettings.getBoolean("auto_refresh_foreground",true)
     private var syncMessage: String? = null
     private var grantedMetricCount: Int? = null
+    private var grantedReads: Set<String>? = null
     private lateinit var permissionStatus: TextView
     private data class Metric(val name:String,val unit:String,val color:Int,val value:(Day)->Long?)
     private fun dashboardMetrics()=listOf(
@@ -205,6 +206,28 @@ class GarminHealthActivity : ComponentActivity() {
         Metric("SpO₂","%",teal){it.oxygen},
         Metric("HRV (RMSSD)","мс",palette("#B4B5FF","#5146A3")){it.hrv}
     )
+    private fun metricPermission(m:Metric):String = HealthPermission.getReadPermission(when(m.name){
+        "Сон"->SleepSessionRecord::class
+        "Пульс"->HeartRateRecord::class
+        "Пульс покоя"->RestingHeartRateRecord::class
+        "Шаги"->StepsRecord::class
+        "SpO₂"->OxygenSaturationRecord::class
+        else->HeartRateVariabilityRmssdRecord::class
+    })
+    private fun metricReadError(m:Metric,r:SourceResult):Boolean = when(m.name){
+        "Сон"->"сон" in r.errors
+        "Пульс","Шаги"->"шаги/пульс" in r.errors
+        "Пульс покоя"->"пульс покоя" in r.errors
+        "SpO₂"->"SpO₂" in r.errors
+        else->"HRV" in r.errors
+    }
+    private fun coverageText(m:Metric,p:Provider):String {
+        val grants=grantedReads ?: return "Не проверено"
+        if(metricPermission(m) !in grants) return "Нет доступа"
+        val r=sourceResults[p] ?: return "Не прочитан"
+        val count=r.days.take(7).count{m.value(it)!=null}
+        return if(metricReadError(m,r)) "$count/7 · сбой" else if(count==0) "Нет записей" else "$count/7"
+    }
     private fun chosenProviders()=if(combined) Provider.values().toList() else listOf(provider)
     private fun valueText(n:Long?,unit:String)=n?.let{display(it.toDouble(),unit)}?:"—"
     private fun metricDetail(m:Metric) {
@@ -311,21 +334,25 @@ class GarminHealthActivity : ComponentActivity() {
         coverage.addView(q)
         q.addView(label("Полнота данных",19f,ink,true))
         q.addView(label("Число дней с записями за последние 7 полных дней. Пропуски не равны нулю.",13f,muted))
-        val fields=listOf<Pair<String,(Day)->Long?>>("Сон" to {it.night?.asleep},"Шаги" to {it.steps},"Средний пульс" to {it.pulse},"Пульс покоя" to {it.resting},"SpO₂" to {it.oxygen},"HRV" to {it.hrv})
-        q.addView(label("Показатель                     Garmin / WHOOP",12f,muted).apply{setPadding(0,dp(10),0,0)})
-        for((name,metric) in fields) {
-            val row=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;setPadding(0,dp(8),0,dp(8))}
-            row.addView(label(name,14f,ink),LinearLayout.LayoutParams(0,-2,2f))
+        val heading=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL}
+        heading.addView(label("Показатель",12f,muted,true),LinearLayout.LayoutParams(0,-2,2f))
+        Provider.values().forEach{p->
+            heading.addView(label(p.title,12f,muted,true).apply{gravity=android.view.Gravity.CENTER},LinearLayout.LayoutParams(0,-2,1.5f))
+        }
+        q.addView(heading)
+        for(m in dashboardMetrics()) {
+            val row=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;setPadding(0,dp(9),0,dp(9))}
+            row.addView(label(m.name,14f,ink),LinearLayout.LayoutParams(0,-2,2f))
             Provider.values().forEach{p->
-                val result=sourceResults[p]
-                val count=result?.days?.take(7)?.count{metric(it)!=null}
-                val item=label(count?.let{"$it/7"}?:"—",14f,if(count==7)teal else muted,true)
+                val status=coverageText(m,p)
+                val item=label(status,12f,if(status=="7/7")teal else muted,true)
                 item.gravity=android.view.Gravity.CENTER
-                row.addView(item,LinearLayout.LayoutParams(0,-2,1f))
+                row.addView(item,LinearLayout.LayoutParams(0,-2,1.5f))
             }
             q.addView(row)
         }
-        q.addView(label("Если показатель отсутствует, проверь разрешения и экспорт в приложении производителя. Не все метрики передаются через Health Connect.",13f,muted))
+        q.addView(label("Нет доступа — разрешение не выдано. Нет записей — чтение выполнено, измерений за период нет. Сбой — часть запросов не завершилась. Не все метрики экспортируются производителем.",12f,muted))
+        if(grantedReads?.let{g->permissions.any{it !in g}}==true) q.addView(action("Проверить разрешения",false){openReadPermissions()})
     }
     private var detectedModels = emptyList<String>()
     private fun manualKey()="manual_model_"+provider.name
@@ -359,6 +386,8 @@ class GarminHealthActivity : ComponentActivity() {
             (if(count==0) "\nНет записей. Проверь синхронизацию в Health Connect." else "")+
             (if(result.errors.isEmpty()) "" else "\nНе удалось прочитать: "+result.errors.joinToString())
         permissionStatus.text=(grantedMetricCount?.let{"Разрешения на чтение: $it/${permissions.size}"} ?: "Разрешения ещё не проверены")+(lastRead?.let{" · последнее завершённое чтение "+DateTimeFormatter.ofPattern("dd.MM HH:mm").withZone(ZoneId.systemDefault()).format(it)}?:"")
+        val missing=grantedReads?.let{g->dashboardMetrics().filter{metricPermission(it) !in g}.map{it.name}}.orEmpty()
+        if(missing.isNotEmpty()) permissionStatus.append("\nНет доступа: "+missing.joinToString())
         sourceStatus.text=Provider.values().joinToString("   ·   ") { p ->
             p.title+": "+(sourceResults[p]?.let{r-> r.days.take(7).count(::hasData).toString()+"/7 дней"} ?: "не прочитан")
         }
@@ -864,6 +893,7 @@ class GarminHealthActivity : ComponentActivity() {
         var aggregateCalls=0
         syncMessage="Читаю данные…"
         grantedMetricCount=null
+        grantedReads=null
         snapshot=emptyList(); render(snapshot); insightText.text="Загрузка…"
         sourceResults.clear(); todayNights.clear(); readFinished=false; detectedModels=emptyList(); updateModel()
         renderDaily()
@@ -878,6 +908,7 @@ class GarminHealthActivity : ComponentActivity() {
                 }
                 val client = HealthConnectClient.getOrCreate(this@GarminHealthActivity)
                 val granted = client.permissionController.getGrantedPermissions()
+                grantedReads=granted.toSet()
                 grantedMetricCount=permissions.count{it in granted}
                 permissionStatus.text="Разрешения на чтение: $grantedMetricCount/${permissions.size}"
                 fun allowed(type: KClass<out Record>) = HealthPermission.getReadPermission(type) in granted
