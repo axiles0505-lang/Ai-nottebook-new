@@ -343,6 +343,49 @@ class GarminHealthActivity : ComponentActivity() {
         android.app.AlertDialog.Builder(this).setTitle("Фазы сна").setView(pane).setPositiveButton("Готово",null).show()
     }
 
+    private fun chooseRecoveryPeriod() {
+        val periods=intArrayOf(7,14,28)
+        android.app.AlertDialog.Builder(this).setTitle("Период восстановления")
+            .setItems(arrayOf("7 дней","14 дней","28 дней")){_,index->showRecoveryHistory(periods[index])}
+            .setNegativeButton("Отмена",null).show()
+    }
+
+    private fun showRecoveryHistory(count:Int) {
+        val content=column().apply{setBackgroundColor(bg);setPadding(dp(16),dp(10),dp(16),dp(16))}
+        val yesterday=LocalDate.now().minusDays(1)
+        val start=yesterday.minusDays((count-1).toLong())
+        val fmt=DateTimeFormatter.ofPattern("dd.MM.yyyy")
+        content.addView(label(start.format(fmt)+" — "+yesterday.format(fmt)+" · полные дни",13f,muted))
+        val fields=dashboardMetrics().filter{it.name=="HRV (RMSSD)" || it.name=="Пульс покоя" || it.name=="Сон"}
+        for(p in chosenProviders()) {
+            val section=card()
+            content.addView(section)
+            section.addView(label(p.title,18f,teal,true))
+            val days=sourceResults[p]?.days.orEmpty().filter{!it.date.isBefore(start)&&!it.date.isAfter(yesterday)}
+            for(m in fields) {
+                val latest=days.firstOrNull{it.date==yesterday}?.let(m.value)
+                val previous=days.filter{it.date.isBefore(yesterday)}.mapNotNull(m.value)
+                val all=days.mapNotNull(m.value)
+                section.addView(label(m.name,14f,muted,true).apply{setPadding(0,dp(12),0,0)})
+                section.addView(label(valueText(latest,m.unit),22f,if(latest==null)muted else m.color,true))
+                section.addView(label("Вчера · "+all.size+"/"+count+" дней с измерениями",12f,muted))
+                if(previous.size>=3) {
+                    val baseline=previous.average()
+                    section.addView(label("Личное среднее: "+display(baseline,m.unit)+" · "+previous.size+" предыдущих дней",13f,ink))
+                    if(latest!=null) {
+                        val delta=latest.toDouble()-baseline
+                        val signed=String.format(java.util.Locale.forLanguageTag("ru"),"%+.1f",delta)
+                        section.addView(label("Отклонение: "+signed+" "+m.unit,14f,ink,true))
+                    }
+                } else section.addView(label("Недостаточно предыдущих измерений для личного среднего (нужно минимум 3).",12f,muted))
+                if(all.isNotEmpty()) section.addView(label("Диапазон: "+valueText(all.minOrNull(),m.unit)+" — "+valueText(all.maxOrNull(),m.unit),12f,muted))
+            }
+        }
+        content.addView(label("Сравнение с личной историей, а не оценка готовности. Среднее исключает вчерашний день. Источники и пропуски не объединяются; цвет не означает медицинскую норму.",12f,muted))
+        val pane=ScrollView(this).apply{addView(content)}
+        android.app.AlertDialog.Builder(this).setTitle("История восстановления").setView(pane).setPositiveButton("Готово",null).show()
+    }
+
     private fun renderDaily() {
         daily.removeAllViews()
         coverage.removeAllViews()
@@ -399,6 +442,7 @@ class GarminHealthActivity : ComponentActivity() {
             }
         }
         c.addView(label("Сегодняшний сон — основная завершённая сессия по дате окончания. HRV и пульс покоя сравниваются с собственными предыдущими измерениями каждого источника. Это не оценка готовности и не медицинское заключение.",12f,muted).apply{setPadding(0,dp(12),0,0)})
+        c.addView(action("История восстановления · 7 / 14 / 28",false){chooseRecoveryPeriod()})
         c.addView(action("Разобрать утренний обзор с ИИ",true){aiSource.setSelection(if(combined)0 else if(provider==Provider.GARMIN)1 else 2);aiPeriod.setSelection(0);aiQuestion.setText("Сравни вчерашние показатели HRV, пульса покоя и сна с предыдущими днями для каждого источника отдельно. Укажи пропуски, ограничения и до трёх практических шагов без диагнозов.");navigate(2)})
         val q=card()
         coverage.addView(q)
