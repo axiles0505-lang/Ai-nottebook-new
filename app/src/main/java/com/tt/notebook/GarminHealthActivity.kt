@@ -46,14 +46,46 @@ class GarminHealthActivity : ComponentActivity() {
     private lateinit var aiStatus: TextView
     private lateinit var aiSource: Spinner
     private lateinit var aiPeriod: Spinner
+    private lateinit var coachMode: Spinner
     private var aiBusy=false
     private var aiSessionToken=""
     private fun aiEndpoint()=localSettings.getString("ai_endpoint","").orEmpty().trim()
+    private enum class CoachMode(val title:String,val instruction:String,val defaultQuestion:String) {
+        GENERAL("Общий аналитик","Общий обзор благополучия. Не ставь диагнозы.","Что изменилось и что стоит отслеживать?"),
+        TRAINER("Тренер","Фитнес: учитывай цель, опыт, ограничения и восстановление. Без опасных нагрузок или вымышленных показателей.","Как адаптировать активность к моему сну и восстановлению?"),
+        NUTRITION("Диетолог","Общее питание: не выводи рацион или дефицит по часам. Без жёстких ограничений, лечебных диет и добавок без врача.","Как выстроить регулярное питание с учётом активности?"),
+        MIND("Психолог","Поддержка благополучия: не выводи эмоции или диагноз по датчикам. При риске самоповреждения направь к срочной человеческой помощи.","Как поддержать сон, эмоциональное благополучие и режим отдыха?")
+    }
+    private fun selectedCoach()=CoachMode.values()[coachMode.selectedItemPosition.coerceIn(0,CoachMode.values().lastIndex)]
+    private fun localCoach():String {
+        val mode=selectedCoach()
+        val count=listOf(7,14,28)[aiPeriod.selectedItemPosition.coerceIn(0,2)]
+        val chosen=when(aiSource.selectedItemPosition){1->listOf(Provider.GARMIN);2->listOf(Provider.WHOOP);else->Provider.values().toList()}
+        val names=when(mode){
+            CoachMode.TRAINER->setOf("Шаги","Сон","Пульс покоя","HRV (RMSSD)")
+            CoachMode.NUTRITION->setOf("Шаги","Сон")
+            CoachMode.MIND->setOf("Сон","Пульс покоя")
+            CoachMode.GENERAL->dashboardMetrics().map{it.name}.toSet()
+        }
+        val stats=chosen.joinToString("\n\n"){p->
+            val days=sourceResults[p]?.days.orEmpty().take(count)
+            p.title+"\n"+dashboardMetrics().filter{it.name in names}.joinToString("\n"){m->
+                val values=days.mapNotNull(m.value)
+                m.name+": "+(if(values.isEmpty())"нет данных" else display(values.average(),m.unit)+" · "+values.size+"/"+count+" дней")
+            }
+        }
+        val suggestions=when(mode){
+            CoachMode.TRAINER->"Перед выбором нагрузки учитывай самочувствие, опыт и ограничения. Начинай с комфортной активности и восстановления. Данные часов не определяют безопасную интенсивность сами по себе."
+            CoachMode.NUTRITION->"Планируй регулярные разнообразные приёмы пищи. Учитывай цели, предпочтения, аллергии и ограничения. Часы не измеряют состав рациона или потребность в лечебной диете."
+            CoachMode.MIND->"Отметь собственное настроение, усталость и напряжение. Выдели время для отдыха и общения. Пульс и сон не определяют психологическое состояние или диагноз. При непосредственной опасности обратись за срочной помощью."
+            CoachMode.GENERAL->"Отслеживай тенденции одного источника и полноту записей. Сопоставляй их с собственным самочувствием."
+        }
+        return mode.title+" · локальные подсказки\nНе генеративный ИИ; свободный вопрос не анализируется.\n\n"+stats+"\n\n"+suggestions+"\n\nЭто общая информация, не индивидуальное медицинское назначение."
+    }
     private fun updateAiStatus() {
         if(!::aiStatus.isInitialized)return
-        aiStatus.text=if(aiEndpoint().isBlank()) "Сервер ИИ не настроен"
-            else if(aiSessionToken.isBlank()) "Укажи токен доступа к серверу в настройках"
-            else "Сервер настроен · соединение ещё не проверено"
+        aiStatus.text=if(aiEndpoint().isBlank()||aiSessionToken.isBlank()) "Встроенные локальные подсказки доступны · диалоговая модель ещё не подключена разработчиком"
+            else "Тестовый сервер модели настроен · соединение ещё не проверено"
         aiAsk.isEnabled=!aiBusy
     }
     private fun configureAi() {
@@ -123,9 +155,12 @@ class GarminHealthActivity : ComponentActivity() {
         if(aiBusy)return
         val endpoint=aiEndpoint()
         val token=aiSessionToken
-        if(endpoint.isBlank()||token.isBlank()){aiAnswer.text=buildLocalInsight();return}
+        if(endpoint.isBlank()||token.isBlank()){aiAnswer.text=localCoach();return}
         if(!refresh.isEnabled){aiAnswer.text="Сначала заверши чтение данных.";return}
-        val question=aiQuestion.text.toString().trim().ifBlank{"Проанализируй динамику сна, активности, пульса и восстановления. Сравни источники при наличии совпадающих дат. Что стоит улучшить?"}
+        val mode=selectedCoach()
+        val userQuestion=aiQuestion.text.toString().trim().ifBlank{mode.defaultQuestion}
+        val question=mode.instruction+"\nВопрос: "+userQuestion
+        if(question.length>1500){aiAnswer.text="Сократи вопрос до 1100 символов.";return}
         val data=aiReport()
         if(data.isBlank()){aiAnswer.text="Нет доступных записей для анализа выбранных источников.";return}
         val preview=ScrollView(this).apply{addView(TextView(this@GarminHealthActivity).apply{
@@ -855,10 +890,16 @@ class GarminHealthActivity : ComponentActivity() {
         comparison=column(); trends.addView(comparison)
         charts = column(); trends.addView(charts)
         insights.addView(label("AI-помощник",24f,ink,true))
-        insights.addView(label("Персональная аналитика на основе выбранных источников",13f,muted))
+        insights.addView(label("Тренер · диетолог · психолог · аналитик",13f,muted))
         val aiCard=card()
         aiStatus=label("Сервер ИИ не настроен",13f,muted)
         aiCard.addView(aiStatus)
+        aiCard.addView(label("Специализация",14f,ink,true))
+        coachMode=Spinner(this,Spinner.MODE_DROPDOWN).apply{
+            adapter=themedSpinner(CoachMode.values().map{it.title})
+            backgroundTintList=android.content.res.ColorStateList.valueOf(teal)
+        }
+        aiCard.addView(coachMode)
         aiCard.addView(label("Источники",14f,ink,true))
         aiSource=Spinner(this,Spinner.MODE_DROPDOWN).apply{
             adapter=themedSpinner(listOf("Garmin + WHOOP","Garmin","WHOOP"))
@@ -874,10 +915,11 @@ class GarminHealthActivity : ComponentActivity() {
         aiQuestion=EditText(this).apply{
             hint="Задай вопрос о сне, нагрузке или восстановлении"
             setTextColor(ink);setHintTextColor(muted);minLines=2;maxLines=5
-            filters=arrayOf(android.text.InputFilter.LengthFilter(1500));isSaveEnabled=false
+            filters=arrayOf(android.text.InputFilter.LengthFilter(1100));isSaveEnabled=false
             inputType=android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
         }
         aiCard.addView(aiQuestion)
+        aiCard.addView(action("Подсказки специалиста без интернета",true){aiAnswer.text=localCoach()})
         aiCard.addView(action("Локальная сводка без интернета",false){
             val report=aiReport()
             aiAnswer.text=if(report.isBlank()) "Нет записей. Обнови данные Health Connect." else buildLocalInsight()
@@ -888,13 +930,12 @@ class GarminHealthActivity : ComponentActivity() {
             "Что изменилось?" to "Какие тенденции видны за выбранный период? Что стоит отслеживать дальше?").forEach{(title,q)->
             aiCard.addView(action(title,false){aiQuestion.setText(q)})
         }
-        aiAsk=action("Получить AI анализ",true){askAi()}
+        aiAsk=action("Задать вопрос модели",false){askAi()}
         aiCard.addView(aiAsk)
-        aiCard.addView(action("Настроить подключение",false){configureAi()})
         insights.addView(aiCard)
         val answerCard=card()
-        answerCard.addView(label("Ответ ИИ",19f,teal,true))
-        aiAnswer=label("Задай вопрос и подтверди передачу данных.",15f,ink).apply{setTextIsSelectable(true)}
+        answerCard.addView(label("Персональный помощник",19f,teal,true))
+        aiAnswer=label("Выбери специалиста и открой локальные подсказки.",15f,ink).apply{setTextIsSelectable(true)}
         answerCard.addView(aiAnswer)
         answerCard.addView(label("Не медицинский диагноз. Ответ может содержать ошибки.",12f,muted))
         insights.addView(answerCard)
@@ -940,7 +981,7 @@ class GarminHealthActivity : ComponentActivity() {
             setOnCheckedChangeListener{_,checked->localSettings.edit().putBoolean("auto_refresh_foreground",checked).apply()}
         })
         settings.addView(label("Чтение Health Connect при возвращении в приложение, если прошло не менее 5 минут. Без фоновой отправки данных.",13f,muted))
-        settings.addView(action("Настроить сервер ИИ",false){configureAi()})
+        settings.addView(action("Тестовое подключение модели (для разработчика)",false){configureAi()})
         settings.addView(action("Конфиденциальность",false) { startActivity(Intent(this,HealthPrivacyActivity::class.java)) })
         settings.addView(label("Garmin: в Garmin Connect включи Health Connect. WHOOP: в WHOOP открой настройки интеграций и включи Health Connect. Разреши запись данных обоим приложениям. AI Health читает их раздельно. Источник записи не подтверждает прямое подключение к браслету.",14f,muted))
         settings.addView(label("WHOOP Recovery и Strain, Garmin Body Battery и стресс пока недоступны. HRV и SpO₂ — только при наличии записей. Нет автоматической передачи отчётов в ИИ.",14f,muted))
