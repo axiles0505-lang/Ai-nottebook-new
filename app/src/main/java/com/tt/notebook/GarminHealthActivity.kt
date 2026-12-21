@@ -295,6 +295,54 @@ class GarminHealthActivity : ComponentActivity() {
         daily.addView(coach)
     }
 
+    private fun showSleepStages(today:LocalDate) {
+        val content=column().apply{setBackgroundColor(bg);setPadding(dp(16),dp(10),dp(16),dp(16))}
+        val fmt=DateTimeFormatter.ofPattern("dd.MM.yyyy")
+        content.addView(label("Длительность фаз, а не хронология ночи. Источники и даты не объединяются.",13f,muted))
+        for(p in chosenProviders()) {
+            val yesterday=today.minusDays(1)
+            val nights=listOf(today to todayNights[p],yesterday to sourceResults[p]?.days?.firstOrNull{it.date==yesterday}?.night)
+            for((date,n) in nights) {
+                val section=card()
+                content.addView(section)
+                section.addView(label(p.title+" · "+date.format(fmt),16f,teal,true))
+                if(n==null) {
+                    section.addView(label("Нет доступной записи сессии.",13f,muted))
+                    continue
+                }
+                section.addView(label("Сессия: "+valueText(n.duration,"мин"),15f,ink,true))
+                section.addView(label("Сон по фазам: "+valueText(n.asleep,"мин"),13f,muted))
+                val stages=listOf(
+                    Triple("Глубокий",n.deep,palette("#A9A7FF","#5845A7")),
+                    Triple("Лёгкий",n.light,palette("#77C5F1","#176B98")),
+                    Triple("REM",n.rem,palette("#E6A6DF","#923C8B")),
+                    Triple("Бодрствование",n.awake,palette("#EBC18D","#926026"))
+                )
+                for((name,minutes,color) in stages) {
+                    val line=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;setPadding(0,dp(8),0,dp(2))}
+                    line.addView(label(name,13f,ink),LinearLayout.LayoutParams(0,-2,1f))
+                    line.addView(label(valueText(minutes,"мин"),13f,if(minutes==null)muted else ink,true))
+                    section.addView(line)
+                    if(minutes!=null && n.duration>0 && minutes>=0 && minutes<=n.duration) {
+                        val bar=ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply{
+                            max=1000
+                            progress=(1000.0*minutes/n.duration).toInt().coerceIn(0,1000)
+                            progressTintList=android.content.res.ColorStateList.valueOf(color)
+                            progressBackgroundTintList=android.content.res.ColorStateList.valueOf(bg)
+                            importantForAccessibility=android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                        }
+                        section.addView(bar,LinearLayout.LayoutParams(-1,dp(7)))
+                    } else if(minutes!=null) {
+                        section.addView(label("Длительность вне границ сессии — шкала не рассчитана.",12f,muted))
+                    }
+                }
+                section.addView(label("Шкалы показывают долю длительности сессии. «—» означает отсутствие сведений о фазе, а не ноль. Сумма фаз может не покрывать всю сессию.",12f,muted).apply{setPadding(0,dp(9),0,0)})
+            }
+        }
+        val pane=ScrollView(this).apply{addView(content)}
+        android.app.AlertDialog.Builder(this).setTitle("Фазы сна").setView(pane).setPositiveButton("Готово",null).show()
+    }
+
     private fun renderDaily() {
         daily.removeAllViews()
         coverage.removeAllViews()
@@ -316,6 +364,7 @@ class GarminHealthActivity : ComponentActivity() {
             current.addView(label(p.title+" · "+detail,15f,ink,true).apply{setPadding(0,dp(6),0,0)})
         }
         current.addView(label("Сон по дате окончания сессии. Остальные карточки — за предыдущий полный день.",12f,muted))
+        current.addView(action("Фазы сна · сегодня / вчера",false){showSleepStages(today)})
         renderCombinedOverview(today)
         val c=card()
         daily.addView(c)
