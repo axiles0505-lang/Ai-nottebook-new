@@ -253,7 +253,7 @@ class GarminHealthActivity : ComponentActivity() {
         daily.addView(header)
         header.addView(label("ПОСЛЕДНИЙ ПОЛНЫЙ ДЕНЬ",11f,muted,true))
         header.addView(label(date.format(DateTimeFormatter.ofPattern("dd.MM.yyyy")),22f,ink,true))
-        header.addView(label(if(readFinished) "$count из 6 показателей доступны" else "Ожидаем данные Health Connect",13f,muted))
+        header.addView(label(if(readFinished) "$count из 6 показателей доступны" else syncMessage ?: "Данные ещё не прочитаны",13f,muted))
         val bar=ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply{
             max=6;progress=count;progressTintList=android.content.res.ColorStateList.valueOf(teal)
             progressBackgroundTintList=android.content.res.ColorStateList.valueOf(bg)
@@ -272,7 +272,14 @@ class GarminHealthActivity : ComponentActivity() {
                 }
                 tile.addView(label(m.name,13f,muted,true))
                 tile.addView(label(valueText(first?.second,m.unit),23f,if(first==null)muted else m.color,true))
-                tile.addView(label(first?.first?.title ?: "Нет записи",12f,muted))
+                val unavailable=when {
+                    grantedReads==null -> "Не проверено"
+                    grantedReads?.contains(metricPermission(m))==false -> "Нет доступа"
+                    chosen.any{sourceResults[it]==null} -> "Не прочитано"
+                    chosen.any{p->sourceResults[p]?.let{metricReadError(m,it)}==true} -> "Сбой чтения"
+                    else -> "Нет записи за день"
+                }
+                tile.addView(label(first?.first?.title ?: unavailable,12f,muted))
                 values.drop(1).forEach{(p,n)->tile.addView(label(p.title+" · "+valueText(n,m.unit),11f,muted))}
                 tile.addView(label("Подробнее ›",11f,teal).apply{setPadding(0,dp(5),0,0)})
                 row.addView(tile,LinearLayout.LayoutParams(0,-1,1f).apply{setMargins(dp(3),dp(4),dp(3),dp(4))})
@@ -695,8 +702,8 @@ class GarminHealthActivity : ComponentActivity() {
         status.addView(action("Разрешения Health Connect",false){openReadPermissions()})
         refresh = action("Обновить данные",true) { load() }
         status.addView(refresh)
-        daily=column();overview.addView(daily)
         overview.addView(status)
+        daily=column();overview.addView(daily)
         coverage=column();overview.addView(coverage)
         summaryHeading=label("Последний полный день",20f,ink,true)
         summaryHeading.visibility=android.view.View.GONE
@@ -899,12 +906,14 @@ class GarminHealthActivity : ComponentActivity() {
         renderDaily()
         renderComparison()
         sourceStatus.text="Чтение источников…"
-        report.text = "Читаю данные..."
+        report.text = "Проверяю доступ к Health Connect…"
+        permissionStatus.text="Проверяю разрешения…"
         scope.launch {
             try {
+                withTimeout(90_000L) {
                 if (HealthConnectClient.getSdkStatus(this@GarminHealthActivity) != HealthConnectClient.SDK_AVAILABLE) {
                     syncMessage = "Health Connect недоступен на этом устройстве. Проверь системные настройки."
-                    return@launch
+                    return@withTimeout
                 }
                 val client = HealthConnectClient.getOrCreate(this@GarminHealthActivity)
                 val granted = client.permissionController.getGrantedPermissions()
@@ -912,12 +921,15 @@ class GarminHealthActivity : ComponentActivity() {
                 grantedMetricCount=permissions.count{it in granted}
                 permissionStatus.text="Разрешения на чтение: $grantedMetricCount/${permissions.size}"
                 fun allowed(type: KClass<out Record>) = HealthPermission.getReadPermission(type) in granted
-                if(permissions.none { it in granted }) { syncMessage="Нет разрешений на чтение. Нажми «Разрешения Health Connect»."; return@launch }
+                if(permissions.none { it in granted }) { syncMessage="Нет разрешений на чтение. Нажми «Разрешения Health Connect»."; return@withTimeout }
                 val zone=ZoneId.systemDefault()
                 val today=LocalDate.now(zone)
                 val from=today.minusDays(29).atStartOfDay(zone).toInstant()
                 val to=today.atStartOfDay(zone).toInstant()
                 for(p in Provider.values()) {
+                syncMessage="Читаю "+p.title+"…"
+                report.text=syncMessage
+                sourceStatus.text=Provider.values().joinToString(" · "){origin->origin.title+": "+when{sourceResults[origin]!=null->"прочитан";origin==p->"чтение";else->"ожидание"}}
                 val errors=mutableListOf<String>()
                 suspend fun <T: Record> optional(type:KClass<T>, name:String):List<T> {
                     if(!allowed(type)) return emptyList()
@@ -977,12 +989,15 @@ class GarminHealthActivity : ComponentActivity() {
                         hrv[day]?.map{it.heartRateVariabilityMillis}?.average()?.let{kotlin.math.round(it).toLong()})
                 }
                 sourceResults[p]=SourceResult(days,models.toList().sorted(),errors.toList())
+                showProvider()
                 }
                 readFinished=true
                 lastRead=Instant.now()
                 syncMessage=null
                 showProvider()
-            } catch(e:CancellationException){throw e}
+                }
+            } catch(e:TimeoutCancellationException){syncMessage="Чтение не завершилось за 90 секунд. Обнови данные повторно. Уже прочитанные источники показаны."}
+              catch(e:CancellationException){throw e}
               catch(e:Exception){syncMessage="Ошибка чтения ("+e.javaClass.simpleName+"). Проверь разрешения и повтори."}
             finally{
                 android.util.Log.d("AIHealthSync","elapsedMs="+(android.os.SystemClock.elapsedRealtime()-startedAt)+" aggregateCalls="+aggregateCalls)
