@@ -724,7 +724,7 @@ class GarminHealthActivity : ComponentActivity() {
         text = value; isAllCaps = false; textSize = 14f
         setTextColor(if(primary) onAccent else ink)
         backgroundTintList = android.content.res.ColorStateList.valueOf(if(primary) teal else panel)
-        minHeight = dp(44); setPadding(dp(8),dp(6),dp(8),dp(6)); setOnClickListener { click() }
+        minHeight = dp(48); minimumHeight = dp(48); setPadding(dp(8),dp(6),dp(8),dp(6)); setOnClickListener { click() }
     }
     private fun addSummary(title: String, value: String, detail: String, color: Int) {
         val c = card()
@@ -1002,7 +1002,7 @@ class GarminHealthActivity : ComponentActivity() {
             }
             val caption=label(title,11f,muted).apply {
                 gravity=android.view.Gravity.CENTER
-                maxLines=1
+                maxLines=2
                 importantForAccessibility=android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
             }
             tile.addView(image,LinearLayout.LayoutParams(dp(24),dp(24)))
