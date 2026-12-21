@@ -270,7 +270,7 @@ class GarminHealthActivity : ComponentActivity() {
         val c=card()
         daily.addView(c)
         c.addView(label("Утренний обзор",19f,ink,true))
-        c.addView(label(today.format(fmt)+" · данные двух источников отдельно",13f,muted))
+        c.addView(label(today.format(fmt)+" · "+chosenProviders().joinToString(" / "){it.title},13f,muted))
         if(!readFinished){c.addView(label("Обнови данные для сводки.",14f,muted));return}
         fun value(n:Long?,unit:String)=n?.let{display(it.toDouble(),unit)}?:"нет данных"
         chosenProviders().forEach { p ->
@@ -283,9 +283,27 @@ class GarminHealthActivity : ComponentActivity() {
             c.addView(label("Вчера: шаги "+value(yesterday?.steps,"шагов")+" · пульс покоя "+value(yesterday?.resting,"уд/мин"),13f,muted))
             val sleep=days.take(7).mapNotNull{it.night?.asleep}
             if(sleep.isNotEmpty()) c.addView(label("Средний сон за 7 полных дней: "+display(sleep.average(),"мин")+" · "+sleep.size+"/7",13f,muted))
+            val history=days.take(7).filter{it.date.isBefore(today)}
+            val signals=dashboardMetrics().filter{it.name=="HRV (RMSSD)" || it.name=="Пульс покоя"}
+            c.addView(label("Динамика восстановления · вчера",14f,ink,true).apply{setPadding(0,dp(9),0,dp(3))})
+            signals.forEach{m->
+                val latest=yesterday?.let(m.value)
+                val previous=history.filter{it.date.isBefore(today.minusDays(1))}.mapNotNull(m.value)
+                val description=when{
+                    latest==null -> "нет измерения"
+                    previous.size<3 -> valueText(latest,m.unit)+" · недостаточно истории"
+                    else -> {
+                        val avg=previous.average()
+                        val delta=latest.toDouble()-avg
+                        val signed=String.format(java.util.Locale.forLanguageTag("ru"),"%+.1f",delta)
+                        valueText(latest,m.unit)+" · "+signed+" "+m.unit+" к среднему ("+previous.size+" дн.)"
+                    }
+                }
+                c.addView(label(m.name+": "+description,13f,muted))
+            }
         }
-        c.addView(label("Сегодняшний сон — основная завершённая сессия по дате окончания. Данные устройств могут отличаться; сводка не является медицинским заключением.",12f,muted).apply{setPadding(0,dp(12),0,0)})
-        c.addView(action("Спросить ИИ",true){navigate(2)})
+        c.addView(label("Сегодняшний сон — основная завершённая сессия по дате окончания. HRV и пульс покоя сравниваются с собственными предыдущими измерениями каждого источника. Это не оценка готовности и не медицинское заключение.",12f,muted).apply{setPadding(0,dp(12),0,0)})
+        c.addView(action("Разобрать утренний обзор с ИИ",true){aiSource.setSelection(if(combined)0 else if(provider==Provider.GARMIN)1 else 2);aiPeriod.setSelection(0);aiQuestion.setText("Сравни вчерашние показатели HRV, пульса покоя и сна с предыдущими днями для каждого источника отдельно. Укажи пропуски, ограничения и до трёх практических шагов без диагнозов.");navigate(2)})
         val q=card()
         coverage.addView(q)
         q.addView(label("Полнота данных",19f,ink,true))
