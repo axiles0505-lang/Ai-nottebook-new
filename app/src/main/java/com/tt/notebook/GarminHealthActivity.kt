@@ -123,7 +123,7 @@ class GarminHealthActivity : ComponentActivity() {
         if(aiBusy)return
         val endpoint=aiEndpoint()
         val token=aiSessionToken
-        if(endpoint.isBlank()||token.isBlank()){aiAnswer.text=buildLocalInsight();configureAi();return}
+        if(endpoint.isBlank()||token.isBlank()){aiAnswer.text=buildLocalInsight();return}
         if(!refresh.isEnabled){aiAnswer.text="Сначала заверши чтение данных.";return}
         val question=aiQuestion.text.toString().trim().ifBlank{"Проанализируй динамику сна, активности, пульса и восстановления. Сравни источники при наличии совпадающих дат. Что стоит улучшить?"}
         val data=aiReport()
@@ -156,7 +156,17 @@ class GarminHealthActivity : ComponentActivity() {
                             429->"Лимит запросов или оплаты. Проверь сервер."
                             else->"Ошибка сервера HTTP "+status
                         })
-                        val raw=conn.inputStream.bufferedReader(Charsets.UTF_8).use{it.readText()}
+                        val raw=conn.inputStream.bufferedReader(Charsets.UTF_8).use{reader->
+                            val output=StringBuilder()
+                            val buffer=CharArray(4096)
+                            while(true){
+                                val read=reader.read(buffer)
+                                if(read<0)break
+                                if(output.length+read>262144)throw IllegalStateException("Ответ сервера слишком большой.")
+                                output.append(buffer,0,read)
+                            }
+                            output.toString()
+                        }
                         org.json.JSONObject(raw).optString("answer").takeIf{it.isNotBlank()} ?: throw IllegalStateException("Сервер вернул пустой ответ.")
                     }finally{conn.disconnect()}
                 }
