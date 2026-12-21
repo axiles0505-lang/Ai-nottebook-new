@@ -525,29 +525,50 @@ class GarminHealthActivity : ComponentActivity() {
             val sign = if(delta > 0) "+" else if(delta < 0) "−" else ""
             c.addView(label("К прошлой неделе: "+sign+display(kotlin.math.abs(delta),unit)+" · ранее "+display(old,unit),14f,muted))
         } else if(periodDays == 7) c.addView(label("Для сравнения нужно ≥ 4 дня данных в каждой неделе.",13f,muted))
-        val max = (currentValues.maxOrNull() ?: 1L).coerceAtLeast(1L)
         val fmt = DateTimeFormatter.ofPattern("dd.MM")
-        for(day in recent) {
-            val value = metric(day)
-            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = android.view.Gravity.CENTER_VERTICAL; setPadding(0,dp(9),0,0) }
-            row.addView(label(day.date.format(fmt),12f,muted),LinearLayout.LayoutParams(dp(48),-2))
-            val track = android.widget.FrameLayout(this).apply { background = rounded(bg,6) }
-            if(value != null) {
-                val bar = android.widget.ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply {
-                    this.max = 1000
-                    progress = (value.toDouble()/max*1000).toInt().coerceIn(0,1000)
-                    progressTintList = android.content.res.ColorStateList.valueOf(color)
-                    progressBackgroundTintList = android.content.res.ColorStateList.valueOf(bg)
-                    importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        val values = recent.map(metric)
+        val low = currentValues.minOrNull()!!.toDouble()
+        val high = currentValues.maxOrNull()!!.toDouble()
+        val span = (high-low).coerceAtLeast(1.0)
+        val graph = object : android.view.View(this) {
+            private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+            override fun onDraw(canvas: android.graphics.Canvas) {
+                super.onDraw(canvas)
+                val left=dp(8).toFloat()
+                val right=(width-dp(8)).toFloat().coerceAtLeast(left)
+                val top=dp(12).toFloat()
+                val bottom=(height-dp(12)).toFloat().coerceAtLeast(top)
+                paint.color=muted;paint.alpha=55;paint.strokeWidth=dp(1).toFloat()
+                for(i in 0..2) {
+                    val y=top+(bottom-top)*i/2f
+                    canvas.drawLine(left,y,right,y,paint)
                 }
-                track.addView(bar,android.widget.FrameLayout.LayoutParams(-1,-1))
+                paint.alpha=255;paint.color=color;paint.strokeWidth=dp(2).toFloat()
+                var priorX:Float?=null
+                var priorY:Float?=null
+                values.forEachIndexed { index, value ->
+                    if(value==null) { priorX=null;priorY=null }
+                    else {
+                        val x=if(values.size==1) (left+right)/2 else left+(right-left)*index/(values.size-1)
+                        val y=if(high==low) (top+bottom)/2 else bottom-((value.toDouble()-low)/span).toFloat()*(bottom-top)
+                        val px=priorX;val py=priorY
+                        if(px!=null && py!=null) canvas.drawLine(px,py,x,y,paint)
+                        canvas.drawCircle(x,y,dp(3).toFloat(),paint)
+                        priorX=x;priorY=y
+                    }
+                }
             }
-            row.addView(track,LinearLayout.LayoutParams(0,dp(12),1f))
-            val v = label(value?.let { display(it.toDouble(),unit) } ?: "—",12f,ink)
-            v.gravity = android.view.Gravity.END
-            row.addView(v,LinearLayout.LayoutParams(dp(91),-2))
-            c.addView(row)
         }
+        graph.importantForAccessibility=android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        c.addView(label("Макс. "+display(high,unit),12f,muted))
+        c.addView(graph,LinearLayout.LayoutParams(-1,dp(112)))
+        c.addView(label("Мин. "+display(low,unit),12f,muted))
+        c.addView(label(recent.first().date.format(fmt)+" — "+recent.last().date.format(fmt)+" · разрывы = нет данных",12f,muted))
+        c.addView(action("Значения по датам",false){
+            android.app.AlertDialog.Builder(this).setTitle(title)
+                .setMessage(recent.joinToString("\n"){day->day.date.format(fmt)+"   "+(metric(day)?.let{display(it.toDouble(),unit)}?:"нет данных")})
+                .setPositiveButton("Готово",null).show()
+        })
     }
     private val permissions = setOf(
         HealthPermission.getReadPermission(StepsRecord::class),
