@@ -99,7 +99,7 @@ jobs:
           "$TOOLS/aapt" dump badging "$APK" | tee dist/verification/apk-info.txt
           grep -F "package: name='com.tt.aihealth.preview15' versionCode='8' versionName='1.6.1'" dist/verification/apk-info.txt
           "$TOOLS/apksigner" verify --verbose --print-certs "$APK" | tee dist/verification/signature.txt
-          SIGNER=$(awk '/^Signer #1 certificate SHA-256 digest:/ {print $NF}' dist/verification/signature.txt | tr '[:upper:]' '[:lower:]')
+          SIGNER=$(awk '/^(Signer #1 certificate SHA-256 digest:|V[1234]([.][0-9]+)? Signer: certificate SHA-256 digest:)/ {print $NF}' dist/verification/signature.txt | tr '[:upper:]' '[:lower:]' | sort -u)
           [[ "$SIGNER" =~ ^[0-9a-f]{64}$ ]]
           grep -Fx 'Number of signers: 1' dist/verification/signature.txt
           EXPECTED=$(printf '%s' "$EXPECTED_SIGNER_SHA256" | tr -d '[:space:]:' | tr '[:upper:]' '[:lower:]')
