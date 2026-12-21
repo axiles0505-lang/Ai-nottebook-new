@@ -20,11 +20,11 @@ jobs:
           mkdir project
           unzip -q source.zip -d project
           cp -a app/. project/app/
-      - name: Set AI Nottebook identity and version
+      - name: Set AI Health identity and version
         working-directory: project
         run: |
           sed -i 's/applicationId = "com.tt.notebook"/applicationId = "com.tt.aihealth.preview15"/' app/build.gradle.kts
-          sed -i 's/versionCode = 1/versionCode = 7/; s/versionName = "0.1.0"/versionName = "1.6.0"/' app/build.gradle.kts
+          sed -i 's/versionCode = 1/versionCode = 8/; s/versionName = "0.1.0"/versionName = "1.6.1"/' app/build.gradle.kts
           sed -i 's/android:name="\.MainActivity"/android:name="com.tt.notebook.MainActivity"/' app/src/main/AndroidManifest.xml
           sed -i 's/TT Notebook/AI Nottebook/g' app/src/main/AndroidManifest.xml
           grep -F 'applicationId = "com.tt.aihealth.preview15"' app/build.gradle.kts
@@ -89,16 +89,48 @@ jobs:
         working-directory: project
         run: gradle assembleDebug --no-daemon
       - name: Verify APK identity and signature
+        env:
+          EXPECTED_SIGNER_SHA256: ${{ vars.AI_HEALTH_EXPECTED_SIGNER_SHA256 }}
         run: |
+          set -euo pipefail
           APK=project/app/build/outputs/apk/debug/app-debug.apk
           TOOLS=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
-          "$TOOLS/aapt" dump badging "$APK" | tee apk-info.txt
-          grep -F "package: name='com.tt.aihealth.preview15' versionCode='7' versionName='1.6.0'" apk-info.txt
-          "$TOOLS/apksigner" verify --verbose "$APK"
-          mkdir -p dist
-          cp "$APK" dist/AI-Health-1.6.apk
+          mkdir -p dist/verification
+          "$TOOLS/aapt" dump badging "$APK" | tee dist/verification/apk-info.txt
+          grep -F "package: name='com.tt.aihealth.preview15' versionCode='8' versionName='1.6.1'" dist/verification/apk-info.txt
+          "$TOOLS/apksigner" verify --verbose --print-certs "$APK" | tee dist/verification/signature.txt
+          SIGNER=$(awk '/^Signer #1 certificate SHA-256 digest:/ {print $NF}' dist/verification/signature.txt | tr '[:upper:]' '[:lower:]')
+          [[ "$SIGNER" =~ ^[0-9a-f]{64}$ ]]
+          grep -Fx 'Number of signers: 1' dist/verification/signature.txt
+          EXPECTED=$(printf '%s' "$EXPECTED_SIGNER_SHA256" | tr -d '[:space:]:' | tr '[:upper:]' '[:lower:]')
+          if [[ -z "$EXPECTED" ]]; then
+            STATUS="NOT VERIFIED: no trusted previous signer fingerprint configured"
+            echo "::warning::Debug signature verified; update compatibility is not established."
+          elif [[ "$EXPECTED" =~ ^[0-9a-f]{64}$ && "$SIGNER" == "$EXPECTED" ]]; then
+            STATUS="MATCH: trusted signer fingerprint"
+          else
+            echo "::error::APK signer does not match configured trusted fingerprint"
+            exit 1
+          fi
+          cp "$APK" dist/AI-Health-1.6.1.apk
+          (cd dist && sha256sum AI-Health-1.6.1.apk) > dist/verification/SHA256SUMS.txt
+          printf 'package=com.tt.aihealth.preview15\nversionName=1.6.1\nversionCode=8\ncommit=%s\nsignerSha256=%s\nupdateSignerStatus=%s\n' "$GITHUB_SHA" "$SIGNER" "$STATUS" > dist/verification/build-info.txt
+          {
+            echo '### AI Health 1.6.1 — debug build'
+            echo
+            echo "Signer SHA-256: $SIGNER"
+            echo
+            echo "Update compatibility: $STATUS"
+            echo
+            echo 'Package and signer checks are not a device migration test.'
+          } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
-          name: ai-health-1.6-apk
-          path: dist/AI-Health-1.6.apk
+          name: ai-health-1.6.1-apk
+          path: dist/AI-Health-1.6.1.apk
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ai-health-1.6.1-verification
+          path: dist/verification/
           if-no-files-found: error
