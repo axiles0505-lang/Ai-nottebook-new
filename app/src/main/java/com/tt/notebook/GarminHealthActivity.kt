@@ -860,6 +860,8 @@ class GarminHealthActivity : ComponentActivity() {
         if (!::report.isInitialized || !refresh.isEnabled) return
         lastReadAttemptElapsed=android.os.SystemClock.elapsedRealtime()
         refresh.isEnabled = false
+        val startedAt=android.os.SystemClock.elapsedRealtime()
+        var aggregateCalls=0
         syncMessage="Читаю данные…"
         grantedMetricCount=null
         snapshot=emptyList(); render(snapshot); insightText.text="Загрузка…"
@@ -935,6 +937,7 @@ class GarminHealthActivity : ComponentActivity() {
                 for(offset in 1L..28L) {
                     val day=today.minusDays(offset)
                     val result=if(metrics.isEmpty()) null else try {
+                        aggregateCalls++
                         client.aggregate(AggregateRequest(metrics=metrics,timeRangeFilter=TimeRangeFilter.between(day.atStartOfDay(zone).toInstant(),day.plusDays(1).atStartOfDay(zone).toInstant()),dataOriginFilter=source(p)))
                     } catch(e:CancellationException){throw e} catch(e:Exception){if("шаги/пульс" !in errors)errors.add("шаги/пульс");null}
                     days+=Day(day,result?.get(StepsRecord.COUNT_TOTAL),result?.get(HeartRateRecord.BPM_AVG),nights[day],
@@ -950,7 +953,12 @@ class GarminHealthActivity : ComponentActivity() {
                 showProvider()
             } catch(e:CancellationException){throw e}
               catch(e:Exception){syncMessage="Ошибка чтения ("+e.javaClass.simpleName+"). Проверь разрешения и повтори."}
-            finally{refresh.isEnabled=true; if(syncMessage!=null) showProvider(); if(snapshot.isEmpty()) insightText.text="Нет данных для отчёта."}
+            finally{
+                android.util.Log.d("AIHealthSync","elapsedMs="+(android.os.SystemClock.elapsedRealtime()-startedAt)+" aggregateCalls="+aggregateCalls)
+                refresh.isEnabled=true
+                if(syncMessage!=null) showProvider()
+                if(snapshot.isEmpty()) insightText.text="Нет данных для отчёта."
+            }
         }
     }
 
