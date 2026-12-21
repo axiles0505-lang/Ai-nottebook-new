@@ -49,3 +49,27 @@ Acceptance criteria before enabling this optimization:
 - Do not claim a speed improvement until measured on a device. No additional background permissions or network transfer.
 
 No private health data or real API credentials belong in the repository or test logs.
+
+
+## Signing continuity investigation — 2026-12-21
+
+Verified the actual `apksigner` certificate output in three successful CI jobs, not just their conclusions:
+
+| Run | Certificate SHA-256 prefix (as printed) | Package / versionCode |
+|---|---|---|
+| [50746555800](https://github.com/axiles0505-lang/Ai-nottebook-new/actions/runs/50746555800) | 072cddac88c544e8 | com.tt.aihealth.preview15 / 8 |
+| [50747963904](https://github.com/axiles0505-lang/Ai-nottebook-new/actions/runs/50747963904) | dfb7fc3f02b38952 | com.tt.aihealth.preview15 / 8 |
+| [50752190085](https://github.com/axiles0505-lang/Ai-nottebook-new/actions/runs/50752190085) | 10be1784def19e7c | com.tt.aihealth.preview15 / 8 |
+
+These are different signing certificates for the same package and version code. Each signature verifies individually; none of these pairs establishes in-place update compatibility. Do not instruct users to uninstall existing installations.
+
+### Stable signing plan
+
+- First identify the certificate of the APK actually installed on the test handset (or its original artifact). Recover that exact private signing key from authorized secure storage if available. A certificate digest alone cannot recover a private key.
+- If the key is unavailable, obtain explicit agreement for a one-time migration to a new stable signer; preserve the old app and its data until migration is validated. Do not silently change the package or erase data.
+- Provision the keystore and credentials in repository Actions secrets through an authorized administrator or an approved secret manager. Never commit keystore bytes, passwords or private keys. Do not generate a key on a disposable runner and assume it persists.
+- Require the expected certificate fingerprint to be pinned independently; fail the stable distribution job when required secrets or expected fingerprint are missing or verification mismatches. Keep debug artifacts clearly separate.
+- Increase versionCode for distribution, maintain package identity, verify the signature and checksums, and perform an actual in-place installation test before labeling an APK upgrade-compatible.
+- No credentials were created, read or changed during this investigation. Stable signing remains blocked by availability of the matching key and secure provisioning.
+
+The ongoing Android run 50752674202 is checking permission diagnostics; it was still in progress at the time of this investigation.
