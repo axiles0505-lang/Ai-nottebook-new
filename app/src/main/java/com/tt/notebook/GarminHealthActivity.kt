@@ -69,9 +69,9 @@ class GarminHealthActivity : ComponentActivity() {
         }
         val stats=chosen.joinToString("\n\n"){p->
             val days=sourceResults[p]?.days.orEmpty().take(count)
-            p.title+"\n"+dashboardMetrics().filter{it.name in names}.joinToString("\n"){m->
+            p.title+(if(days.isEmpty()) "\nНет записей за выбранный период" else "\n"+days.last().date+" — "+days.first().date)+"\n"+dashboardMetrics().filter{it.name in names}.joinToString("\n"){m->
                 val values=days.mapNotNull(m.value)
-                m.name+": "+(if(values.isEmpty())"нет данных" else display(values.average(),m.unit)+" · "+values.size+"/"+count+" дней")
+                m.name+": "+(if(values.isEmpty())"нет данных" else display(values.average(),m.unit)+" в среднем · "+values.size+"/"+count+" дней")+personalBaseline(days,m)
             }
         }
         val suggestions=when(mode){
