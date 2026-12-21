@@ -155,7 +155,7 @@ class GarminHealthActivity : ComponentActivity() {
         if(aiBusy)return
         val endpoint=aiEndpoint()
         val token=aiSessionToken
-        if(endpoint.isBlank()||token.isBlank()){aiAnswer.text=localCoach();return}
+        if(endpoint.isBlank()||token.isBlank()){aiAnswer.text="Диалоговая модель пока недоступна. Ниже — локальные подсказки, а не ответ на вопрос.\n\n"+localCoach();return}
         if(!refresh.isEnabled){aiAnswer.text="Сначала заверши чтение данных.";return}
         val mode=selectedCoach()
         val userQuestion=aiQuestion.text.toString().trim().ifBlank{mode.defaultQuestion}
@@ -493,7 +493,7 @@ class GarminHealthActivity : ComponentActivity() {
         }
         c.addView(label("Сегодняшний сон — основная завершённая сессия по дате окончания. HRV и пульс покоя сравниваются с собственными предыдущими измерениями каждого источника. Это не оценка готовности и не медицинское заключение.",12f,muted).apply{setPadding(0,dp(12),0,0)})
         c.addView(action("История восстановления · 7 / 14 / 28",false){chooseRecoveryPeriod()})
-        c.addView(action("Разобрать утренний обзор с ИИ",true){aiSource.setSelection(if(combined)0 else if(provider==Provider.GARMIN)1 else 2);aiPeriod.setSelection(0);aiQuestion.setText("Сравни вчерашние показатели HRV, пульса покоя и сна с предыдущими днями для каждого источника отдельно. Укажи пропуски, ограничения и до трёх практических шагов без диагнозов.");navigate(2)})
+        c.addView(action("Разобрать утренний обзор с ИИ",true){aiSource.setSelection(if(combined)0 else if(provider==Provider.GARMIN)1 else 2);aiPeriod.setSelection(0);coachMode.setSelection(0);aiQuestion.setText("Сравни вчерашние показатели HRV, пульса покоя и сна с предыдущими днями для каждого источника отдельно. Укажи пропуски, ограничения и до трёх практических шагов без диагнозов.");navigate(2)})
         renderCoverage()
     }
 
