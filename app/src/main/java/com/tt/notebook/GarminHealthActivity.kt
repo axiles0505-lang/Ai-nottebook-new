@@ -236,7 +236,12 @@ class GarminHealthActivity : ComponentActivity() {
         if(metricPermission(m) !in grants) return "Нет доступа"
         val r=sourceResults[p] ?: return "Не прочитан"
         val count=r.days.take(7).count{m.value(it)!=null}
-        return if(metricReadError(m,r)) "$count/7 · сбой" else if(count==0) "Нет записей" else "$count/7"
+        if(metricReadError(m,r)) return "$count/7 · сбой"
+        if(m.name=="Сон"){
+            val sessions=r.days.take(7).count{it.night!=null}
+            if(sessions>count) return "$count/7 · без фаз: "+(sessions-count)
+        }
+        return if(count==0) "Нет записей" else "$count/7"
     }
     private fun chosenProviders()=if(combined) Provider.values().toList() else listOf(provider)
     private fun valueText(n:Long?,unit:String)=n?.let{display(it.toDouble(),unit)}?:"—"
@@ -423,7 +428,7 @@ class GarminHealthActivity : ComponentActivity() {
         daily.addView(c)
         c.addView(label("Восстановление и динамика",19f,ink,true))
         c.addView(label(today.format(fmt)+" · "+chosenProviders().joinToString(" / "){it.title},13f,muted))
-        if(!readFinished){c.addView(label("Обнови данные для сводки.",14f,muted));return}
+        if(!readFinished){c.addView(label("Обнови данные для сводки.",14f,muted));renderCoverage();return}
         fun value(n:Long?,unit:String)=n?.let{display(it.toDouble(),unit)}?:"нет данных"
         chosenProviders().forEach { p ->
             val days=sourceResults[p]?.days.orEmpty()
@@ -454,10 +459,15 @@ class GarminHealthActivity : ComponentActivity() {
         c.addView(label("Сегодняшний сон — основная завершённая сессия по дате окончания. HRV и пульс покоя сравниваются с собственными предыдущими измерениями каждого источника. Это не оценка готовности и не медицинское заключение.",12f,muted).apply{setPadding(0,dp(12),0,0)})
         c.addView(action("История восстановления · 7 / 14 / 28",false){chooseRecoveryPeriod()})
         c.addView(action("Разобрать утренний обзор с ИИ",true){aiSource.setSelection(if(combined)0 else if(provider==Provider.GARMIN)1 else 2);aiPeriod.setSelection(0);aiQuestion.setText("Сравни вчерашние показатели HRV, пульса покоя и сна с предыдущими днями для каждого источника отдельно. Укажи пропуски, ограничения и до трёх практических шагов без диагнозов.");navigate(2)})
+        renderCoverage()
+    }
+
+    private fun renderCoverage() {
+        coverage.removeAllViews()
         val q=card()
         coverage.addView(q)
         q.addView(label("Полнота данных",19f,ink,true))
-        q.addView(label("Число дней с записями за последние 7 полных дней. Пропуски не равны нулю.",13f,muted))
+        q.addView(label("Число дней с доступными измерениями за последние 7 полных дней. Для сна считаются дни с длительностью сна по фазам.",13f,muted))
         val heading=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL}
         heading.addView(label("Показатель",12f,muted,true),LinearLayout.LayoutParams(0,-2,2f))
         Provider.values().forEach{p->
@@ -475,7 +485,16 @@ class GarminHealthActivity : ComponentActivity() {
             }
             q.addView(row)
         }
-        q.addView(label("Нет доступа — разрешение не выдано. Нет записей — чтение выполнено, измерений за период нет. Сбой — часть запросов не завершилась. Не все метрики экспортируются производителем.",12f,muted))
+        q.addView(label("Нет доступа — разрешение не выдано. Нет записей — запрос завершён, измерений за период нет. Без фаз — сессия сна есть, но длительность сна по фазам недоступна. Сбой — часть запросов не завершилась.",12f,muted))
+        q.addView(action("Почему отсутствуют HRV или шаги?",false){
+            val fields=dashboardMetrics().filter{it.name=="HRV (RMSSD)"||it.name=="Шаги"}
+            val details=Provider.values().joinToString("\n\n"){p->
+                p.title+"\n"+fields.joinToString("\n"){m->m.name+": "+coverageText(m,p)}
+            }
+            android.app.AlertDialog.Builder(this).setTitle("Диагностика HRV и шагов")
+                .setMessage(details+"\n\nПри статусе «Нет записей» проверь в Health Connect наличие измерений этого типа именно от указанного приложения за те же даты. Разрешение AI Health на чтение не гарантирует, что Garmin или WHOOP записали данные. При сбое повтори синхронизацию. HRV RMSSD не заменяется другими метриками.")
+                .setPositiveButton("Готово",null).show()
+        })
         if(grantedReads?.let{g->permissions.any{it !in g}}==true) q.addView(action("Проверить разрешения",false){openReadPermissions()})
     }
     private var detectedModels = emptyList<String>()
