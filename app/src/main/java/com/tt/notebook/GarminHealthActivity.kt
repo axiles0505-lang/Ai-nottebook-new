@@ -259,19 +259,20 @@ class GarminHealthActivity : ComponentActivity() {
             progressBackgroundTintList=android.content.res.ColorStateList.valueOf(bg)
         }
         header.addView(bar,LinearLayout.LayoutParams(-1,dp(8)).apply{topMargin=dp(8)})
-        for(pair in fields.chunked(2)) {
+        val columns=if(resources.configuration.screenWidthDp<360 || resources.configuration.fontScale>=1.3f) 1 else 2
+        for(pair in fields.chunked(columns)) {
             val row=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL}
             for(m in pair) {
                 val values=chosen.mapNotNull{p->sourceResults[p]?.days?.firstOrNull{it.date==date}?.let(m.value)?.let{p to it}}
                 val first=values.firstOrNull()
                 val tile=column().apply{
-                    background=rounded(panel,18)
-                    setPadding(dp(13),dp(13),dp(13),dp(13));minimumHeight=dp(115)
+                    background=rounded(panel,16)
+                    setPadding(dp(10),dp(9),dp(10),dp(9));minimumHeight=dp(84)
                     isClickable=true;isFocusable=true
                     setOnClickListener{metricDetail(m)}
                 }
-                tile.addView(label(m.name,13f,muted,true))
-                tile.addView(label(valueText(first?.second,m.unit),23f,if(first==null)muted else m.color,true))
+                tile.addView(label(m.name+" ›",13f,muted,true))
+                tile.addView(label(valueText(first?.second,m.unit),21f,if(first==null)muted else m.color,true))
                 val unavailable=when {
                     grantedReads==null -> "Не проверено"
                     grantedReads?.contains(metricPermission(m))==false -> "Нет доступа"
@@ -281,8 +282,8 @@ class GarminHealthActivity : ComponentActivity() {
                 }
                 tile.addView(label(first?.first?.title ?: unavailable,12f,muted))
                 values.drop(1).forEach{(p,n)->tile.addView(label(p.title+" · "+valueText(n,m.unit),11f,muted))}
-                tile.addView(label("Подробнее ›",11f,teal).apply{setPadding(0,dp(5),0,0)})
-                row.addView(tile,LinearLayout.LayoutParams(0,-1,1f).apply{setMargins(dp(3),dp(4),dp(3),dp(4))})
+                tile.contentDescription=m.name+" · "+(if(values.isEmpty()) unavailable else values.joinToString("; "){(p,n)->p.title+" "+valueText(n,m.unit)})+" · Подробнее"
+                row.addView(tile,LinearLayout.LayoutParams(0,-1,1f).apply{setMargins(dp(3),dp(3),dp(3),dp(3))})
             }
             daily.addView(row)
         }
@@ -299,20 +300,33 @@ class GarminHealthActivity : ComponentActivity() {
         coverage.removeAllViews()
         val fmt=DateTimeFormatter.ofPattern("dd.MM.yyyy")
         val today=LocalDate.now()
+        val current=card()
+        daily.addView(current)
+        current.addView(label("СЕГОДНЯ · "+today.format(fmt),12f,teal,true))
+        chosenProviders().forEach{p->
+            val n=todayNights[p]
+            val detail=when{
+                n?.asleep!=null -> valueText(n.asleep,"мин")+" по фазам"
+                n!=null -> valueText(n.duration,"мин")+" · сессия, без фаз"
+                grantedReads?.contains(HealthPermission.getReadPermission(SleepSessionRecord::class))==false -> "нет доступа"
+                sourceResults[p]?.errors?.contains("сон сегодня")==true -> "сбой чтения"
+                sourceResults[p]==null -> "ещё не прочитано"
+                else -> "нет записи о сне сегодня"
+            }
+            current.addView(label(p.title+" · "+detail,15f,ink,true).apply{setPadding(0,dp(6),0,0)})
+        }
+        current.addView(label("Сон по дате окончания сессии. Остальные карточки — за предыдущий полный день.",12f,muted))
         renderCombinedOverview(today)
         val c=card()
         daily.addView(c)
-        c.addView(label("Утренний обзор",19f,ink,true))
+        c.addView(label("Восстановление и динамика",19f,ink,true))
         c.addView(label(today.format(fmt)+" · "+chosenProviders().joinToString(" / "){it.title},13f,muted))
         if(!readFinished){c.addView(label("Обнови данные для сводки.",14f,muted));return}
         fun value(n:Long?,unit:String)=n?.let{display(it.toDouble(),unit)}?:"нет данных"
         chosenProviders().forEach { p ->
             val days=sourceResults[p]?.days.orEmpty()
-            val n=todayNights[p]
             val yesterday=days.firstOrNull{it.date==today.minusDays(1)}
             c.addView(label(p.title,17f,teal,true).apply{setPadding(0,dp(15),0,dp(5))})
-            c.addView(label("Сон сегодня: "+value(n?.asleep,"мин"),18f,ink,true))
-            if(n!=null && n.asleep==null)c.addView(label("Сессия: "+value(n.duration,"мин")+" (фазы не переданы)",13f,muted))
             c.addView(label("Вчера: шаги "+value(yesterday?.steps,"шагов")+" · пульс покоя "+value(yesterday?.resting,"уд/мин"),13f,muted))
             val sleep=days.take(7).mapNotNull{it.night?.asleep}
             if(sleep.isNotEmpty()) c.addView(label("Средний сон за 7 полных дней: "+display(sleep.average(),"мин")+" · "+sleep.size+"/7",13f,muted))
