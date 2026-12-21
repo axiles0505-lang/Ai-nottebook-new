@@ -6,7 +6,8 @@ Scope: feature/ai-health-1.6 only. Debug preview is not a production release.
 
 - Android run [50739479761](https://github.com/axiles0505-lang/Ai-nottebook-new/actions/runs/50739479761): success, version 1.6.0; morning overview and personal baselines.
 - Gateway run [50740230711](https://github.com/axiles0505-lang/Ai-nottebook-new/actions/runs/50740230711): success, synthetic fixtures.
-- Android 1.6.1 run 50743998840: compilation succeeded; verifier failed to parse the V2 signer certificate output. Fix 11dcf2fecca65d336bce4a4392897c68d5e370bc. Follow-up run 50746555800 was in progress when this checklist was written. Do not mark it passed until verified.
+- Android 1.6.1 run 50743998840: compilation succeeded; verifier failed to parse the V2 signer certificate output. Fix 11dcf2fecca65d336bce4a4392897c68d5e370bc. Follow-up run [50746555800](https://github.com/axiles0505-lang/Ai-nottebook-new/actions/runs/50746555800): success, APK and verification artifacts published. Actual signer continuity remains unverified.
+- Foreground refresh commit 33c52a75d91bf28d2399b6f333020a02e98e7824: [run 50747963904](https://github.com/axiles0505-lang/Ai-nottebook-new/actions/runs/50747963904) in progress; device tests pending.
 
 ## Upgrade safety — required before claiming compatibility
 
@@ -36,6 +37,15 @@ Scope: feature/ai-health-1.6 only. Debug preview is not a production release.
 
 ## Next engineering task
 
-Implement a foreground-only, rate-limited refresh on resume with a setting to disable it. Avoid adding background Health Connect permissions without a separate requirement. Use monotonic time for throttling, prevent overlapping calls, and preserve the existing no-data/permission distinction. Test on a real handset before claiming reliability.
+Foreground-only refresh with a five-minute cooldown and opt-out is implemented, pending CI and device tests. Next: reduce the maximum 56 individual daily aggregation calls for steps and mean pulse across both providers.
+
+Investigate the official [Health Connect period aggregation API](https://developer.android.com/health-and-fitness/health-connect/aggregate-data). A candidate can use one grouped request per origin with `Period.ofDays(1)`, local date-time boundaries and explicit origin filtering. This would reduce aggregation invocations to two in the successful grouped path, not necessarily reduce overall wall time by the same ratio. Verify availability in the pinned 1.1.0-alpha11 client. Keep the existing individual-day query as a fallback for unsupported calls. Do not replace missing buckets with zeros.
+
+Acceptance criteria before enabling this optimization:
+- Compare grouped results against the current Instant-based daily requests for synthetic and consented on-device data, including actual zero, missing buckets, days with only one metric, partial grants, two providers, and overlapping samples.
+- Check time-zone changes, daylight-saving transitions, and records with differing stored zone offsets. Calendar-local grouping can differ from the current device-zone Instant boundaries; do not silently change the day definition. If equivalence is not established, retain existing behavior.
+- Record request counts and monotonic elapsed milliseconds without logging health values; measure cold and repeated refreshes.
+- Confirm cancellation, origin filtering, read errors and fallback preserve current semantics.
+- Do not claim a speed improvement until measured on a device. No additional background permissions or network transfer.
 
 No private health data or real API credentials belong in the repository or test logs.
