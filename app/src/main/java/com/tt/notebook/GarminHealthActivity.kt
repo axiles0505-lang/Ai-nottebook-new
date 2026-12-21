@@ -221,7 +221,7 @@ class GarminHealthActivity : ComponentActivity() {
         GARMIN("Garmin","com.garmin.android.apps.connectmobile"),
         WHOOP("WHOOP","com.whoop.android")
     }
-    private data class SourceResult(val days:List<Day>,val models:List<String>,val errors:List<String>)
+    private data class SourceResult(val days:List<Day>,val models:List<String>,val errors:List<String>,val readAt:Instant)
     private var provider=Provider.GARMIN
     private var combined=true
     private lateinit var combinedButton: Button
@@ -566,8 +566,17 @@ class GarminHealthActivity : ComponentActivity() {
         permissionStatus.text=(grantedMetricCount?.let{"Разрешения на чтение: $it/${permissions.size}"} ?: "Разрешения ещё не проверены")+(lastRead?.let{" · последнее завершённое чтение "+DateTimeFormatter.ofPattern("dd.MM HH:mm").withZone(ZoneId.systemDefault()).format(it)}?:"")
         val missing=grantedReads?.let{g->dashboardMetrics().filter{metricPermission(it) !in g}.map{it.name}}.orEmpty()
         if(missing.isNotEmpty()) permissionStatus.append("\nНет доступа: "+missing.joinToString())
-        sourceStatus.text=Provider.values().joinToString("   ·   ") { p ->
-            p.title+": "+(sourceResults[p]?.let{r-> r.days.take(7).count(::hasData).toString()+"/7 дней"} ?: "не прочитан")
+        val readFormat=DateTimeFormatter.ofPattern("dd.MM HH:mm").withZone(ZoneId.systemDefault())
+        val dateFormat=DateTimeFormatter.ofPattern("dd.MM.yyyy")
+        sourceStatus.text=Provider.values().joinToString("\n\n") { p ->
+            val r=sourceResults[p]
+            if(r==null) p.title+": не прочитан"
+            else {
+                val latest=if(todayNights[p]!=null) LocalDate.now() else r.days.filter(::hasData).maxOfOrNull{it.date}
+                p.title+" · "+r.days.take(7).count(::hasData)+"/7 дней"+
+                    "\nЧтение: "+readFormat.format(r.readAt)+(if(r.errors.isNotEmpty())" · частично" else "")+
+                    "\nПоследний день с доступной записью: "+(latest?.format(dateFormat)?:"нет записей")
+            }
         }
         render(snapshot)
         summary.visibility=android.view.View.GONE
@@ -1165,7 +1174,7 @@ class GarminHealthActivity : ComponentActivity() {
                         spo[day]?.map{it.percentage.value}?.average()?.let{kotlin.math.round(it).toLong()},
                         hrv[day]?.map{it.heartRateVariabilityMillis}?.average()?.let{kotlin.math.round(it).toLong()})
                 }
-                sourceResults[p]=SourceResult(days,models.toList().sorted(),errors.toList())
+                sourceResults[p]=SourceResult(days,models.toList().sorted(),errors.toList(),Instant.now())
                 showProvider()
                 }
                 readFinished=true
