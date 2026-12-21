@@ -73,3 +73,7 @@ These are different signing certificates for the same package and version code. 
 - No credentials were created, read or changed during this investigation. Stable signing remains blocked by availability of the matching key and secure provisioning.
 
 The ongoing Android run 50752674202 is checking permission diagnostics; it was still in progress at the time of this investigation.
+
+### Signing helper implemented
+
+Commit df88c5a664befb9318ccdfe235621e6287dab22b adds `scripts/sign-health-preview.sh`. Local bash syntax check and seven mock-tool cases passed against blob 80427275d31c8ffeb2f0a751b0d0e8fc65022e5e (match, mismatch, missing pin, incorrect package, incorrect version, multiple signers, malformed pin). No real signing key was used. The script refuses to publish output without matching identity and a pinned certificate. It is not connected to automatic CI yet; actual signing and device upgrade remain untested. Provision the existing key securely before enabling it. This is a debug-preview signing helper, not a production release pipeline.
