@@ -93,6 +93,19 @@ class GarminHealthActivity : ComponentActivity() {
                 if(result.errors.isEmpty()) "" else "\nОшибки чтения: "+result.errors.joinToString()
         }.joinToString("\n\n")
     }
+    // Compare the latest complete day only with earlier days from the same origin.
+    private fun personalBaseline(days:List<Day>,m:Metric):String {
+        val latest=days.firstOrNull()?.let(m.value) ?: return ""
+        val previous=days.drop(1).mapNotNull(m.value)
+        if(previous.size<3) return " · недостаточно истории для сравнения"
+        val baseline=previous.average()
+        val delta=latest.toDouble()-baseline
+        val sign=if(delta>=0) "+" else "−"
+        val magnitude=kotlin.math.abs(delta)
+        val formatted=String.format(java.util.Locale.forLanguageTag("ru"),"%.1f",magnitude)
+        return "\n  Относительно предыдущих "+previous.size+" дней: "+sign+formatted+" "+m.unit+
+            " (среднее "+display(baseline,m.unit)+")"
+    }
     private fun buildLocalInsight():String {
         val count=listOf(7,14,28)[aiPeriod.selectedItemPosition.coerceIn(0,2)]
         val chosen=when(aiSource.selectedItemPosition){1->listOf(Provider.GARMIN);2->listOf(Provider.WHOOP);else->Provider.values().toList()}
@@ -102,9 +115,9 @@ class GarminHealthActivity : ComponentActivity() {
                 val vals=days.mapNotNull(m.value)
                 val latest=days.firstOrNull()?.let(m.value)
                 m.name+": "+(if(vals.isEmpty()) "нет данных" else display(vals.average(),m.unit)+" в среднем · "+vals.size+"/"+count+" дней")+
-                    (latest?.let{" · последний день "+valueText(it,m.unit)}?:"")
+                    (latest?.let{" · последний день "+valueText(it,m.unit)}?:"")+personalBaseline(days,m)
             }
-        }+"\n\nПропуски не означают нулевые значения. Для интерпретации и рекомендаций подключи ИИ."
+        }+"\n\nПропуски не означают нулевые значения. Отклонения от собственной истории описывают динамику, а не диагноз или оценку готовности. Для интерпретации подключи ИИ."
     }
     private fun askAi() {
         if(aiBusy)return
