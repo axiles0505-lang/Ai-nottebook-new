@@ -190,6 +190,9 @@ class GarminHealthActivity : ComponentActivity() {
     private val todayNights=mutableMapOf<Provider,Night>()
     private var readFinished=false
     private var lastRead: Instant? = null
+    private var lastReadAttemptElapsed: Long? = null
+    private val foregroundRefreshIntervalMs = 5 * 60 * 1000L
+    private fun autoRefreshEnabled() = localSettings.getBoolean("auto_refresh_foreground",true)
     private var syncMessage: String? = null
     private var grantedMetricCount: Int? = null
     private lateinit var permissionStatus: TextView
@@ -355,7 +358,7 @@ class GarminHealthActivity : ComponentActivity() {
           else "Дни с данными: $count из 7.\nИсточник записей: "+provider.title+
             (if(count==0) "\nНет записей. Проверь синхронизацию в Health Connect." else "")+
             (if(result.errors.isEmpty()) "" else "\nНе удалось прочитать: "+result.errors.joinToString())
-        permissionStatus.text=(grantedMetricCount?.let{"Разрешения на чтение: $it/${permissions.size}"} ?: "Разрешения ещё не проверены")+(lastRead?.let{" · "+DateTimeFormatter.ofPattern("HH:mm").withZone(ZoneId.systemDefault()).format(it)}?:"")
+        permissionStatus.text=(grantedMetricCount?.let{"Разрешения на чтение: $it/${permissions.size}"} ?: "Разрешения ещё не проверены")+(lastRead?.let{" · последнее завершённое чтение "+DateTimeFormatter.ofPattern("dd.MM HH:mm").withZone(ZoneId.systemDefault()).format(it)}?:"")
         sourceStatus.text=Provider.values().joinToString("   ·   ") { p ->
             p.title+": "+(sourceResults[p]?.let{r-> r.days.take(7).count(::hasData).toString()+"/7 дней"} ?: "не прочитан")
         }
@@ -758,6 +761,13 @@ class GarminHealthActivity : ComponentActivity() {
             navigate(0); openReadPermissions()
         })
         settings.addView(action("Обновить данные",false) { navigate(0); load() })
+        settings.addView(Switch(this).apply {
+            text="Автообновление при возвращении"
+            setTextColor(ink)
+            isChecked=autoRefreshEnabled()
+            setOnCheckedChangeListener{_,checked->localSettings.edit().putBoolean("auto_refresh_foreground",checked).apply()}
+        })
+        settings.addView(label("Чтение Health Connect при возвращении в приложение, если прошло не менее 5 минут. Без фоновой отправки данных.",13f,muted))
         settings.addView(action("Настроить сервер ИИ",false){configureAi()})
         settings.addView(action("Конфиденциальность",false) { startActivity(Intent(this,HealthPrivacyActivity::class.java)) })
         settings.addView(label("Garmin: в Garmin Connect включи Health Connect. WHOOP: в WHOOP открой настройки интеграций и включи Health Connect. Разреши запись данных обоим приложениям. AI Health читает их раздельно. Источник записи не подтверждает прямое подключение к браслету.",14f,muted))
@@ -838,8 +848,17 @@ class GarminHealthActivity : ComponentActivity() {
         share.isEnabled=true
     }
 
+    override fun onResume() {
+        super.onResume()
+        if(!::refresh.isInitialized || !refresh.isEnabled || aiBusy || !autoRefreshEnabled()) return
+        val now=android.os.SystemClock.elapsedRealtime()
+        val previous=lastReadAttemptElapsed
+        if(previous==null || now-previous>=foregroundRefreshIntervalMs) load()
+    }
+
     private fun load() {
         if (!::report.isInitialized || !refresh.isEnabled) return
+        lastReadAttemptElapsed=android.os.SystemClock.elapsedRealtime()
         refresh.isEnabled = false
         syncMessage="Читаю данные…"
         grantedMetricCount=null
