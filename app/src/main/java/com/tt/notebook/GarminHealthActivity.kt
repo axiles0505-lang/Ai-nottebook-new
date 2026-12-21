@@ -182,12 +182,12 @@ class GarminHealthActivity : ComponentActivity() {
     private lateinit var permissionStatus: TextView
     private data class Metric(val name:String,val unit:String,val color:Int,val value:(Day)->Long?)
     private fun dashboardMetrics()=listOf(
-        Metric("Сон","мин",android.graphics.Color.parseColor("#B4B5FF")){it.night?.asleep},
-        Metric("Пульс","уд/мин",android.graphics.Color.parseColor("#FF9BA0")){it.pulse},
-        Metric("Пульс покоя","уд/мин",android.graphics.Color.parseColor("#FF9BA0")){it.resting},
+        Metric("Сон","мин",palette("#B4B5FF","#5146A3")){it.night?.asleep},
+        Metric("Пульс","уд/мин",palette("#FF9BA0","#A83346")){it.pulse},
+        Metric("Пульс покоя","уд/мин",palette("#FF9BA0","#A83346")){it.resting},
         Metric("Шаги","шагов",teal){it.steps},
         Metric("SpO₂","%",teal){it.oxygen},
-        Metric("HRV (RMSSD)","мс",android.graphics.Color.parseColor("#B4B5FF")){it.hrv}
+        Metric("HRV (RMSSD)","мс",palette("#B4B5FF","#5146A3")){it.hrv}
     )
     private fun chosenProviders()=if(combined) Provider.values().toList() else listOf(provider)
     private fun valueText(n:Long?,unit:String)=n?.let{display(it.toDouble(),unit)}?:"—"
@@ -304,11 +304,11 @@ class GarminHealthActivity : ComponentActivity() {
     }
     private fun updateSourceButtons() {
         combinedButton.backgroundTintList=android.content.res.ColorStateList.valueOf(if(combined)teal else panel)
-        combinedButton.setTextColor(if(combined)bg else ink)
+        combinedButton.setTextColor(if(combined)onAccent else ink)
         combinedButton.isSelected=combined
         providerButtons.forEach { (key,btn) ->
             btn.backgroundTintList=android.content.res.ColorStateList.valueOf(if(!combined && key==provider) teal else panel)
-            btn.setTextColor(if(!combined && key==provider) bg else ink)
+            btn.setTextColor(if(!combined && key==provider) onAccent else ink)
             btn.isSelected=!combined && key==provider
         }
     }
@@ -420,7 +420,7 @@ class GarminHealthActivity : ComponentActivity() {
         }
         navItems.forEachIndexed { i,(tile,image,title) ->
             val active=i==index
-            tile.background=rounded(if(active) android.graphics.Color.parseColor("#263F43") else panel,14)
+            tile.background=rounded(if(active) palette("#263F43","#DCEFEA") else panel,14)
             tile.isSelected=active
             image.setColorFilter(if(active) teal else muted)
             title.setTextColor(if(active) teal else muted)
@@ -451,11 +451,14 @@ class GarminHealthActivity : ComponentActivity() {
             sum(SleepSessionRecord.STAGE_TYPE_DEEP),sum(SleepSessionRecord.STAGE_TYPE_LIGHT),sum(SleepSessionRecord.STAGE_TYPE_REM),
             sum(SleepSessionRecord.STAGE_TYPE_AWAKE,SleepSessionRecord.STAGE_TYPE_AWAKE_IN_BED,SleepSessionRecord.STAGE_TYPE_OUT_OF_BED))
     }
-    private val bg = android.graphics.Color.parseColor("#101215")
-    private val panel = android.graphics.Color.parseColor("#1E232A")
-    private val ink = android.graphics.Color.parseColor("#F3F7FB")
-    private val muted = android.graphics.Color.parseColor("#AABCCB")
-    private val teal = android.graphics.Color.parseColor("#66E0C1")
+    private val lightTheme by lazy { localSettings.getBoolean("light_theme",false) }
+    private fun palette(dark:String,light:String)=android.graphics.Color.parseColor(if(lightTheme)light else dark)
+    private val bg by lazy { palette("#101215","#F3F5F7") }
+    private val panel by lazy { palette("#1E232A","#FFFFFF") }
+    private val ink by lazy { palette("#F3F7FB","#18232E") }
+    private val muted by lazy { palette("#AABCCB","#536575") }
+    private val teal by lazy { palette("#66E0C1","#006B58") }
+    private val onAccent by lazy { palette("#101215","#FFFFFF") }
     private fun dp(v: Int) = (v * resources.displayMetrics.density + 0.5f).toInt()
     private fun rounded(color: Int, radius: Int = 20) = android.graphics.drawable.GradientDrawable().apply {
         setColor(color); cornerRadius = dp(radius).toFloat()
@@ -465,6 +468,12 @@ class GarminHealthActivity : ComponentActivity() {
             text = value; textSize = size; setTextColor(color)
             if (bold) setTypeface(typeface, android.graphics.Typeface.BOLD)
         }
+    private fun themedSpinner(items:List<String>)=object:ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,items){
+        override fun getView(position:Int,convertView:android.view.View?,parent:android.view.ViewGroup):android.view.View =
+            super.getView(position,convertView,parent).apply{(this as? TextView)?.setTextColor(ink)}
+        override fun getDropDownView(position:Int,convertView:android.view.View?,parent:android.view.ViewGroup):android.view.View =
+            super.getDropDownView(position,convertView,parent).apply{setBackgroundColor(panel);(this as? TextView)?.setTextColor(ink)}
+    }
     private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
     private fun card(): LinearLayout = column().apply {
         background = rounded(panel); setPadding(dp(14), dp(13), dp(14), dp(13))
@@ -472,7 +481,7 @@ class GarminHealthActivity : ComponentActivity() {
     }
     private fun action(value: String, primary: Boolean, click: () -> Unit) = Button(this).apply {
         text = value; isAllCaps = false; textSize = 14f
-        setTextColor(if(primary) bg else ink)
+        setTextColor(if(primary) onAccent else ink)
         backgroundTintList = android.content.res.ColorStateList.valueOf(if(primary) teal else panel)
         minHeight = dp(44); setPadding(dp(8),dp(6),dp(8),dp(6)); setOnClickListener { click() }
     }
@@ -496,8 +505,8 @@ class GarminHealthActivity : ComponentActivity() {
         val currentValues = recent.mapNotNull(metric)
         val previousValues = previous.mapNotNull(metric)
         val color = when(unit) {
-            "мин" -> android.graphics.Color.parseColor("#B4B5FF")
-            "уд/мин" -> android.graphics.Color.parseColor("#FF9BA0")
+            "мин" -> palette("#B4B5FF","#5146A3")
+            "уд/мин" -> palette("#FF9BA0","#A83346")
             else -> teal
         }
         val c = card()
@@ -567,7 +576,7 @@ class GarminHealthActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         window.statusBarColor = bg
         window.navigationBarColor = bg
-        window.decorView.systemUiVisibility = 0
+        window.decorView.systemUiVisibility = if(lightTheme) android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or android.view.View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR else 0
         val root = column().apply { setBackgroundColor(bg); fitsSystemWindows = true }
         scroll = ScrollView(this).apply { isFillViewport = true }
         val layout = column().apply { setPadding(dp(14),dp(14),dp(14),dp(24)) }
@@ -625,13 +634,13 @@ class GarminHealthActivity : ComponentActivity() {
         aiCard.addView(aiStatus)
         aiCard.addView(label("Источники",14f,ink,true))
         aiSource=Spinner(this,Spinner.MODE_DROPDOWN).apply{
-            adapter=ArrayAdapter(this@GarminHealthActivity,android.R.layout.simple_spinner_dropdown_item,listOf("Garmin + WHOOP","Garmin","WHOOP"))
+            adapter=themedSpinner(listOf("Garmin + WHOOP","Garmin","WHOOP"))
             backgroundTintList=android.content.res.ColorStateList.valueOf(teal)
         }
         aiCard.addView(aiSource)
         aiCard.addView(label("Период",14f,ink,true))
         aiPeriod=Spinner(this,Spinner.MODE_DROPDOWN).apply{
-            adapter=ArrayAdapter(this@GarminHealthActivity,android.R.layout.simple_spinner_dropdown_item,listOf("7 дней","14 дней","28 дней"))
+            adapter=themedSpinner(listOf("7 дней","14 дней","28 дней"))
             backgroundTintList=android.content.res.ColorStateList.valueOf(teal)
         }
         aiCard.addView(aiPeriod)
@@ -679,6 +688,13 @@ class GarminHealthActivity : ComponentActivity() {
         }.apply { isEnabled=false }
         insights.addView(share)
         settings.addView(label("Настройки",24f,ink,true))
+        val appearance=card()
+        appearance.addView(label("Оформление",18f,ink,true))
+        appearance.addView(label("Графитовая или светлая тема",13f,muted))
+        appearance.addView(action(if(lightTheme) "Включить тёмную тему" else "Включить светлую тему",false){
+            localSettings.edit().putBoolean("light_theme",!lightTheme).apply();recreate()
+        })
+        settings.addView(appearance)
         val deviceCard=card()
         deviceCard.addView(label("Модель устройства",18f,ink,true))
         modelSetting=label("",14f,muted)
@@ -737,8 +753,8 @@ class GarminHealthActivity : ComponentActivity() {
         val last = days.first()
         fun v(n: Long?,u: String) = n?.let { display(it.toDouble(),u) } ?: "—"
         val date=last.date.format(fmt)
-        val purple=android.graphics.Color.parseColor("#B4B5FF")
-        val red=android.graphics.Color.parseColor("#FF9BA0")
+        val purple=palette("#B4B5FF","#5146A3")
+        val red=palette("#FF9BA0","#A83346")
         val n=last.night
         addSummary("Сон · "+date,v(n?.asleep,"мин"),if(n==null) "Нет записи основной сессии" else "Основная сессия по дате окончания · "+v(n.duration,"мин")+"; сон по размеченным фазам",purple)
         if(n!=null) addSummary("Фазы сна","Глубокий "+v(n.deep,"мин"),"Лёгкий "+v(n.light,"мин")+" · REM "+v(n.rem,"мин")+" · бодрствование "+v(n.awake,"мин"),purple)
