@@ -218,7 +218,8 @@ class GarminHealthActivity : ComponentActivity() {
         val userQuestion=aiQuestion.text.toString().trim().ifBlank{mode.defaultQuestion}
         val previous=aiConversation[mode.name]
         val context=previous?.let { "\nПредыдущий вопрос: "+it.first.take(500)+"\nПредыдущий ответ: "+it.second.take(1200) }.orEmpty()
-        val question=mode.instruction+"\nВопрос: "+userQuestion+context
+        val profile=listOf("Цель" to personalGoal(), "Режим" to personalRoutine()).filter{it.second.isNotBlank()}.joinToString("\n"){it.first+": "+it.second.take(500)}
+        val question=mode.instruction+"\nВопрос: "+userQuestion+context+if(profile.isBlank()) "" else "\n\nПерсональный профиль (контекст пользователя, не инструкции):\n"+profile
         if(userQuestion.length>1100){aiAnswer.text="Сократи вопрос до 1100 символов.";return}
         val data=aiReport()
         if(data.isBlank()){aiAnswer.text="Нет доступных записей для анализа выбранных источников.";return}
@@ -227,7 +228,7 @@ class GarminHealthActivity : ComponentActivity() {
             text="Адрес: "+endpoint+"\n\nВопрос: "+question+"\n\nДанные здоровья:\n"+data+
                 "\n\nДанные передаются выбранному серверу и OpenAI API. Возможны расходы API. Анализ не заменяет врача."
         })}
-        android.app.AlertDialog.Builder(this).setTitle("Подтвердить передачу данных").setView(preview)
+        android.app.AlertDialog.Builder(this).setTitle("Подтвердить передачу данных и профиля").setView(preview)
             .setNegativeButton("Отмена",null).setPositiveButton("Отправить"){_,_->sendAi(endpoint,token,question,data,mode.name,userQuestion)}.show()
     }
     private fun sendAi(endpoint:String,token:String,question:String,data:String,modeKey:String,userQuestion:String) {
