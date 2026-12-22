@@ -71,6 +71,36 @@ class GarminHealthActivity : ComponentActivity() {
             .setPositiveButton("Сохранить"){_,_->localSettings.edit().putString("health_personal_goal",input.text.toString().trim()).apply();aiAnswer.text=localCoach()}
             .show()
     }
+    // Explicit local bookmarks only; never save server tokens or reports automatically.
+    private fun savedRecommendations():org.json.JSONArray =
+        runCatching { org.json.JSONArray(localSettings.getString("health_saved_recommendations","[]")) }.getOrElse { org.json.JSONArray() }
+    private fun saveLocalRecommendation() {
+        val answer=localCoach()
+        val previous=savedRecommendations()
+        val next=org.json.JSONArray().put(org.json.JSONObject()
+            .put("date",Instant.now().toString()).put("mode",selectedCoach().title).put("answer",answer))
+        for(i in 0 until minOf(previous.length(),19)) next.put(previous.optJSONObject(i))
+        localSettings.edit().putString("health_saved_recommendations",next.toString()).apply()
+        aiAnswer.text=answer
+        Toast.makeText(this,"Локальная сводка сохранена",Toast.LENGTH_SHORT).show()
+    }
+    private fun showSavedRecommendations() {
+        val saved=savedRecommendations()
+        if(saved.length()==0){Toast.makeText(this,"Нет сохранённых сводок",Toast.LENGTH_SHORT).show();return}
+        val items=(0 until saved.length()).map { i ->
+            val entry=saved.optJSONObject(i)
+            val date=runCatching { Instant.parse(entry?.optString("date").orEmpty()).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm")) }.getOrDefault("Дата неизвестна")
+            date+" · "+entry?.optString("mode").orEmpty()
+        }.toTypedArray()
+        android.app.AlertDialog.Builder(this).setTitle("История локальных сводок")
+            .setItems(items){_,i->aiAnswer.text=saved.optJSONObject(i)?.optString("answer").orEmpty()}
+            .setNegativeButton("Закрыть",null)
+            .setNeutralButton("Очистить"){_,_->android.app.AlertDialog.Builder(this)
+                .setMessage("Удалить все сохранённые сводки с устройства?")
+                .setNegativeButton("Отмена",null)
+                .setPositiveButton("Удалить"){_,_->localSettings.edit().remove("health_saved_recommendations").apply()}.show()}
+            .show()
+    }
     private fun localCoach():String {
         val mode=selectedCoach()
         val count=listOf(7,14,28)[aiPeriod.selectedItemPosition.coerceIn(0,2)]
@@ -924,6 +954,8 @@ class GarminHealthActivity : ComponentActivity() {
         }
         aiCard.addView(coachMode)
         aiCard.addView(action("Моя персональная цель",false){editPersonalGoal()})
+        aiCard.addView(action("Сохранить локальную сводку",false){saveLocalRecommendation()})
+        aiCard.addView(action("История сводок",false){showSavedRecommendations()})
         aiCard.addView(label("Источники",14f,ink,true))
         aiSource=Spinner(this,Spinner.MODE_DROPDOWN).apply{
             adapter=themedSpinner(listOf("Garmin + WHOOP","Garmin","WHOOP"))
@@ -1218,7 +1250,7 @@ class HealthPrivacyActivity : ComponentActivity() {
         val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32,32,32,32) }
         layout.addView(TextView(this).apply {
             textSize = 17f
-            text = "AI Health читает шаги, пульс, пульс покоя, сон, SpO₂ и HRV из Health Connect для отображения локального отчёта. Модуль не сохраняет эти сведения и не отправляет их автоматически. При выборе «Поделиться отчётом» данные передаются выбранному приложению только после подтверждения. При запросе AI анализа данные выбранного периода и источников и вопрос отправляются на настроенный HTTPS-сервер, который передаёт их OpenAI API. Перед отправкой показывается точный текст отчёта. Ответы и токен доступа не сохраняются приложением; условия обработки сервером и OpenAI действуют отдельно. Записи в Health Connect не создаются. Разрешения можно отозвать в системных настройках Health Connect."
+            text = "AI Health читает шаги, пульс, пульс покоя, сон, SpO₂ и HRV из Health Connect для отображения локального отчёта. Модуль не сохраняет исходные записи и не отправляет их автоматически. По явному нажатию можно сохранить до 20 локальных сводок с показателями и целью; историю можно удалить. При выборе «Поделиться отчётом» данные передаются выбранному приложению только после подтверждения. При запросе AI анализа данные выбранного периода и источников и вопрос отправляются на настроенный HTTPS-сервер, который передаёт их OpenAI API. Перед отправкой показывается точный текст отчёта. Ответы и токен доступа не сохраняются приложением; условия обработки сервером и OpenAI действуют отдельно. Записи в Health Connect не создаются. Разрешения можно отозвать в системных настройках Health Connect."
         })
         layout.addView(Button(this).apply { text = "Закрыть"; setOnClickListener { finish() } })
         setContentView(layout)
