@@ -995,12 +995,15 @@ class GarminHealthActivity : ComponentActivity() {
             val report=aiReport()
             aiAnswer.text=if(report.isBlank()) "Нет записей. Обнови данные Health Connect." else buildLocalInsight()
         })
-        listOf("Утренний разбор" to "Составь краткий обзор последних полных суток и динамики. Отдельно укажи пропуски и источники, предложи до трёх практических шагов без постановки диагнозов.",
+        val quickQuestions=listOf("Утренний разбор" to "Составь краткий обзор последних полных суток и динамики. Отдельно укажи пропуски и источники, предложи до трёх практических шагов без постановки диагнозов.",
              "Как улучшить сон?" to "Проанализируй сон и предложи практические способы улучшить режим.",
             "Сравнить устройства" to "Сравни Garmin и WHOOP по совпадающим датам. Объясни ограничения и расхождения.",
-            "Что изменилось?" to "Какие тенденции видны за выбранный период? Что стоит отслеживать дальше?").forEach{(title,q)->
-            aiCard.addView(action(title,false){aiQuestion.setText(q)})
-        }
+            "Что изменилось?" to "Какие тенденции видны за выбранный период? Что стоит отслеживать дальше?")
+        aiCard.addView(action("Быстрые вопросы · 4 сценария",false){
+            android.app.AlertDialog.Builder(this).setTitle("Выбери вопрос")
+                .setItems(quickQuestions.map{it.first}.toTypedArray()){_,index->aiQuestion.setText(quickQuestions[index].second)}
+                .setNegativeButton("Отмена",null).show()
+        })
         aiAsk=action("Задать вопрос модели",false){askAi()}
         aiCard.addView(aiAsk)
         aiCard.addView(action("Новый диалог специалиста",false){
