@@ -264,11 +264,11 @@ class GarminHealthActivity : ComponentActivity() {
                         org.json.JSONObject(raw).optString("answer").takeIf{it.isNotBlank()} ?: throw IllegalStateException("Сервер вернул пустой ответ.")
                     }finally{conn.disconnect()}
                 }
-                aiConversation[modeKey]=userQuestion.take(1100) to result.take(1200)
+                aiConversation[modeKey]=userQuestion.take(1100) to result
                 if(selectedCoach().name==modeKey) aiAnswer.text=result
                 aiStatus.text="Ответ ИИ получен · данные отправлены по подтверждению"
             }catch(e:CancellationException){throw e}
-             catch(e:Exception){aiAnswer.text=if(e is IllegalStateException)e.message.orEmpty() else "Не удалось связаться с сервером. Проверь адрес, интернет и настройки.";aiStatus.text="Запрос не завершён"}
+             catch(e:Exception){if(selectedCoach().name==modeKey) aiAnswer.text=if(e is IllegalStateException)e.message.orEmpty() else "Не удалось связаться с сервером. Проверь адрес, интернет и настройки.";aiStatus.text="Запрос не завершён"}
             finally{aiBusy=false;aiAsk.isEnabled=true}
         }
     }
