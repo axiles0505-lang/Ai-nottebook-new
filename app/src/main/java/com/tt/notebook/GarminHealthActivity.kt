@@ -57,6 +57,20 @@ class GarminHealthActivity : ComponentActivity() {
         MIND("Психолог","Поддержка благополучия: не выводи эмоции или диагноз по датчикам. При риске самоповреждения направь к срочной человеческой помощи.","Как поддержать сон, эмоциональное благополучие и режим отдыха?")
     }
     private fun selectedCoach()=CoachMode.values()[coachMode.selectedItemPosition.coerceIn(0,CoachMode.values().lastIndex)]
+    private fun personalGoal()=localSettings.getString("health_personal_goal","").orEmpty()
+    private fun editPersonalGoal() {
+        val input=EditText(this).apply {
+            hint="Например, регулярный сон или больше движения"
+            setText(personalGoal())
+            filters=arrayOf(android.text.InputFilter.LengthFilter(240))
+        }
+        android.app.AlertDialog.Builder(this).setTitle("Моя цель")
+            .setMessage("Цель сохраняется только на устройстве и не отправляется серверу.")
+            .setView(input).setNegativeButton("Отмена",null)
+            .setNeutralButton("Очистить"){_,_->localSettings.edit().remove("health_personal_goal").apply();aiAnswer.text=localCoach()}
+            .setPositiveButton("Сохранить"){_,_->localSettings.edit().putString("health_personal_goal",input.text.toString().trim()).apply();aiAnswer.text=localCoach()}
+            .show()
+    }
     private fun localCoach():String {
         val mode=selectedCoach()
         val count=listOf(7,14,28)[aiPeriod.selectedItemPosition.coerceIn(0,2)]
@@ -80,7 +94,7 @@ class GarminHealthActivity : ComponentActivity() {
             CoachMode.MIND->"Отметь собственное настроение, усталость и напряжение. Выдели время для отдыха и общения. Пульс и сон не определяют психологическое состояние или диагноз. При непосредственной опасности обратись за срочной помощью."
             CoachMode.GENERAL->"Отслеживай тенденции одного источника и полноту записей. Сопоставляй их с собственным самочувствием."
         }
-        return mode.title+" · локальные подсказки\nНе генеративный ИИ; свободный вопрос не анализируется.\n\n"+stats+"\n\n"+suggestions+"\n\nЭто общая информация, не индивидуальное медицинское назначение."
+        return (personalGoal().takeIf{it.isNotBlank()}?.let{"Моя цель: "+it+"\n\n"}?:"")+mode.title+" · локальные подсказки\nНе генеративный ИИ; свободный вопрос не анализируется.\n\n"+stats+"\n\n"+suggestions+"\n\nЭто общая информация, не индивидуальное медицинское назначение."
     }
     private fun updateAiStatus() {
         if(!::aiStatus.isInitialized)return
@@ -909,6 +923,7 @@ class GarminHealthActivity : ComponentActivity() {
             backgroundTintList=android.content.res.ColorStateList.valueOf(teal)
         }
         aiCard.addView(coachMode)
+        aiCard.addView(action("Моя персональная цель",false){editPersonalGoal()})
         aiCard.addView(label("Источники",14f,ink,true))
         aiSource=Spinner(this,Spinner.MODE_DROPDOWN).apply{
             adapter=themedSpinner(listOf("Garmin + WHOOP","Garmin","WHOOP"))
