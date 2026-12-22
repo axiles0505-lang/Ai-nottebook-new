@@ -151,7 +151,7 @@ class GarminHealthActivity : ComponentActivity() {
         fields.addView(url);fields.addView(token)
         fields.addView(TextView(this).apply{text="Токен хранится только до закрытия приложения. Ключ OpenAI должен храниться на твоём сервере. Используй только доверенный HTTPS-адрес."})
         val dialog=android.app.AlertDialog.Builder(this).setTitle("Подключение ИИ").setView(fields)
-            .setNegativeButton("Отмена",null).setNeutralButton("Отключить"){_,_->localSettings.edit().remove("ai_endpoint").apply();aiSessionToken="";updateAiStatus()}
+            .setNegativeButton("Отмена",null).setNeutralButton("Отключить"){_,_->localSettings.edit().remove("ai_endpoint").apply();aiSessionToken="";aiConversation.clear();updateAiStatus()}
             .setPositiveButton("Сохранить",null).create()
         dialog.setOnShowListener{
             dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
@@ -161,6 +161,7 @@ class GarminHealthActivity : ComponentActivity() {
                     url.error="Укажи полный HTTPS-адрес без логина, параметров и фрагмента";return@setOnClickListener
                 }
                 localSettings.edit().putString("ai_endpoint",value).apply()
+                aiConversation.clear()
                 aiSessionToken=token.text.toString().trim()
                 updateAiStatus();dialog.dismiss()
             }
@@ -264,7 +265,7 @@ class GarminHealthActivity : ComponentActivity() {
                     }finally{conn.disconnect()}
                 }
                 aiConversation[modeKey]=userQuestion.take(1100) to result.take(1200)
-                aiAnswer.text=result
+                if(selectedCoach().name==modeKey) aiAnswer.text=result
                 aiStatus.text="Ответ ИИ получен · данные отправлены по подтверждению"
             }catch(e:CancellationException){throw e}
              catch(e:Exception){aiAnswer.text=if(e is IllegalStateException)e.message.orEmpty() else "Не удалось связаться с сервером. Проверь адрес, интернет и настройки.";aiStatus.text="Запрос не завершён"}
@@ -1014,6 +1015,12 @@ class GarminHealthActivity : ComponentActivity() {
         answerCard.addView(label("Персональный помощник",19f,teal,true))
         aiAnswer=label("Выбери специалиста и открой локальные подсказки.",15f,ink).apply{setTextIsSelectable(true)}
         answerCard.addView(aiAnswer)
+        coachMode.onItemSelectedListener=object: android.widget.AdapterView.OnItemSelectedListener {
+            override fun onNothingSelected(parent:android.widget.AdapterView<*>?) {}
+            override fun onItemSelected(parent:android.widget.AdapterView<*>?,view:android.view.View?,position:Int,id:Long) {
+                aiAnswer.text=aiConversation[selectedCoach().name]?.second ?: "Выбери вопрос или открой локальные подсказки."
+            }
+        }
         answerCard.addView(label("Не медицинский диагноз. Ответ может содержать ошибки.",12f,muted))
         insights.addView(answerCard)
         updateAiStatus()
