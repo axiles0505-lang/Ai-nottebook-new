@@ -58,17 +58,28 @@ class GarminHealthActivity : ComponentActivity() {
     }
     private fun selectedCoach()=CoachMode.values()[coachMode.selectedItemPosition.coerceIn(0,CoachMode.values().lastIndex)]
     private fun personalGoal()=localSettings.getString("health_personal_goal","").orEmpty()
+    private fun personalRoutine()=localSettings.getString("health_personal_routine","").orEmpty()
     private fun editPersonalGoal() {
+        val fields=column().apply{setPadding(dp(18),0,dp(18),0)}
         val input=EditText(this).apply {
             hint="Например, регулярный сон или больше движения"
             setText(personalGoal())
             filters=arrayOf(android.text.InputFilter.LengthFilter(240))
         }
-        android.app.AlertDialog.Builder(this).setTitle("Моя цель")
-            .setMessage("Цель сохраняется только на устройстве и не отправляется серверу.")
-            .setView(input).setNegativeButton("Отмена",null)
-            .setNeutralButton("Очистить"){_,_->localSettings.edit().remove("health_personal_goal").apply();aiAnswer.text=localCoach()}
-            .setPositiveButton("Сохранить"){_,_->localSettings.edit().putString("health_personal_goal",input.text.toString().trim()).apply();aiAnswer.text=localCoach()}
+        val routine=EditText(this).apply {
+            hint="Например, график работы и привычки"
+            setText(personalRoutine())
+            filters=arrayOf(android.text.InputFilter.LengthFilter(240))
+        }
+        fields.addView(label("Персональная цель",14f,ink,true))
+        fields.addView(input)
+        fields.addView(label("Режим и предпочтения",14f,ink,true))
+        fields.addView(routine)
+        android.app.AlertDialog.Builder(this).setTitle("Мой профиль")
+            .setMessage("Профиль хранится локально и не включается в запросы к серверу. При сохранении локальной сводки цель и режим могут попасть в историю.")
+            .setView(fields).setNegativeButton("Отмена",null)
+            .setNeutralButton("Очистить"){_,_->localSettings.edit().remove("health_personal_goal").remove("health_personal_routine").apply();aiAnswer.text=localCoach()}
+            .setPositiveButton("Сохранить"){_,_->localSettings.edit().putString("health_personal_goal",input.text.toString().trim()).putString("health_personal_routine",routine.text.toString().trim()).apply();aiAnswer.text=localCoach()}
             .show()
     }
     // Explicit local bookmarks only; never save server tokens or reports automatically.
@@ -124,7 +135,7 @@ class GarminHealthActivity : ComponentActivity() {
             CoachMode.MIND->"Отметь собственное настроение, усталость и напряжение. Выдели время для отдыха и общения. Пульс и сон не определяют психологическое состояние или диагноз. При непосредственной опасности обратись за срочной помощью."
             CoachMode.GENERAL->"Отслеживай тенденции одного источника и полноту записей. Сопоставляй их с собственным самочувствием."
         }
-        return (personalGoal().takeIf{it.isNotBlank()}?.let{"Моя цель: "+it+"\n\n"}?:"")+mode.title+" · локальные подсказки\nНе генеративный ИИ; свободный вопрос не анализируется.\n\n"+stats+"\n\n"+suggestions+"\n\nЭто общая информация, не индивидуальное медицинское назначение."
+        return (personalGoal().takeIf{it.isNotBlank()}?.let{"Моя цель: "+it+"\n\n"}?:"")+(personalRoutine().takeIf{it.isNotBlank()}?.let{"Мой режим: "+it+"\n\n"}?:"")+mode.title+" · локальные подсказки\nНе генеративный ИИ; свободный вопрос не анализируется.\n\n"+stats+"\n\n"+suggestions+"\n\nЭто общая информация, не индивидуальное медицинское назначение."
     }
     private fun updateAiStatus() {
         if(!::aiStatus.isInitialized)return
@@ -953,7 +964,7 @@ class GarminHealthActivity : ComponentActivity() {
             backgroundTintList=android.content.res.ColorStateList.valueOf(teal)
         }
         aiCard.addView(coachMode)
-        aiCard.addView(action("Моя персональная цель",false){editPersonalGoal()})
+        aiCard.addView(action("Мой профиль и цели",false){editPersonalGoal()})
         aiCard.addView(action("Сохранить локальную сводку",false){saveLocalRecommendation()})
         aiCard.addView(action("История сводок",false){showSavedRecommendations()})
         aiCard.addView(label("Источники",14f,ink,true))
@@ -1250,7 +1261,7 @@ class HealthPrivacyActivity : ComponentActivity() {
         val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32,32,32,32) }
         layout.addView(TextView(this).apply {
             textSize = 17f
-            text = "AI Health читает шаги, пульс, пульс покоя, сон, SpO₂ и HRV из Health Connect для отображения локального отчёта. Модуль не сохраняет исходные записи и не отправляет их автоматически. По явному нажатию можно сохранить до 20 локальных сводок с показателями и целью; историю можно удалить. При выборе «Поделиться отчётом» данные передаются выбранному приложению только после подтверждения. При запросе AI анализа данные выбранного периода и источников и вопрос отправляются на настроенный HTTPS-сервер, который передаёт их OpenAI API. Перед отправкой показывается точный текст отчёта. Ответы и токен доступа не сохраняются приложением; условия обработки сервером и OpenAI действуют отдельно. Записи в Health Connect не создаются. Разрешения можно отозвать в системных настройках Health Connect."
+            text = "AI Health читает шаги, пульс, пульс покоя, сон, SpO₂ и HRV из Health Connect для отображения локального отчёта. Модуль не сохраняет исходные записи и не отправляет их автоматически. По явному нажатию можно сохранить до 20 локальных сводок с показателями, целью и режимом; историю можно удалить. При выборе «Поделиться отчётом» данные передаются выбранному приложению только после подтверждения. При запросе AI анализа данные выбранного периода и источников и вопрос отправляются на настроенный HTTPS-сервер, который передаёт их OpenAI API. Перед отправкой показывается точный текст отчёта. Ответы и токен доступа не сохраняются приложением; условия обработки сервером и OpenAI действуют отдельно. Записи в Health Connect не создаются. Разрешения можно отозвать в системных настройках Health Connect."
         })
         layout.addView(Button(this).apply { text = "Закрыть"; setOnClickListener { finish() } })
         setContentView(layout)
