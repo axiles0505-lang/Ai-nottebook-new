@@ -40,6 +40,7 @@ class GarminHealthActivity : ComponentActivity() {
     private lateinit var settings: LinearLayout
     private lateinit var insightText: TextView
     private lateinit var share: Button
+    private val aiConversation = mutableMapOf<String, Pair<String, String>>()
     private lateinit var aiAsk: Button
     private lateinit var aiQuestion: EditText
     private lateinit var aiAnswer: TextView
@@ -214,8 +215,10 @@ class GarminHealthActivity : ComponentActivity() {
         if(!refresh.isEnabled){aiAnswer.text="Сначала заверши чтение данных.";return}
         val mode=selectedCoach()
         val userQuestion=aiQuestion.text.toString().trim().ifBlank{mode.defaultQuestion}
-        val question=mode.instruction+"\nВопрос: "+userQuestion
-        if(question.length>1500){aiAnswer.text="Сократи вопрос до 1100 символов.";return}
+        val previous=aiConversation[mode.name]
+        val context=previous?.let { "\nПредыдущий вопрос: "+it.first.take(500)+"\nПредыдущий ответ: "+it.second.take(1200) }.orEmpty()
+        val question=mode.instruction+"\nВопрос: "+userQuestion+context
+        if(userQuestion.length>1100){aiAnswer.text="Сократи вопрос до 1100 символов.";return}
         val data=aiReport()
         if(data.isBlank()){aiAnswer.text="Нет доступных записей для анализа выбранных источников.";return}
         val preview=ScrollView(this).apply{addView(TextView(this@GarminHealthActivity).apply{
@@ -224,9 +227,9 @@ class GarminHealthActivity : ComponentActivity() {
                 "\n\nДанные передаются выбранному серверу и OpenAI API. Возможны расходы API. Анализ не заменяет врача."
         })}
         android.app.AlertDialog.Builder(this).setTitle("Подтвердить передачу данных").setView(preview)
-            .setNegativeButton("Отмена",null).setPositiveButton("Отправить"){_,_->sendAi(endpoint,token,question,data)}.show()
+            .setNegativeButton("Отмена",null).setPositiveButton("Отправить"){_,_->sendAi(endpoint,token,question,data,mode.name,userQuestion)}.show()
     }
-    private fun sendAi(endpoint:String,token:String,question:String,data:String) {
+    private fun sendAi(endpoint:String,token:String,question:String,data:String,modeKey:String,userQuestion:String) {
         if(aiBusy)return
         aiBusy=true;aiAsk.isEnabled=false;aiAnswer.text="Запрос отправляется…"
         scope.launch {
@@ -260,6 +263,7 @@ class GarminHealthActivity : ComponentActivity() {
                         org.json.JSONObject(raw).optString("answer").takeIf{it.isNotBlank()} ?: throw IllegalStateException("Сервер вернул пустой ответ.")
                     }finally{conn.disconnect()}
                 }
+                aiConversation[modeKey]=userQuestion.take(1100) to result.take(1200)
                 aiAnswer.text=result
                 aiStatus.text="Ответ ИИ получен · данные отправлены по подтверждению"
             }catch(e:CancellationException){throw e}
@@ -999,6 +1003,9 @@ class GarminHealthActivity : ComponentActivity() {
         }
         aiAsk=action("Задать вопрос модели",false){askAi()}
         aiCard.addView(aiAsk)
+        aiCard.addView(action("Новый диалог специалиста",false){
+            if(!aiBusy){aiConversation.remove(selectedCoach().name);aiQuestion.setText("");aiAnswer.text="Начат новый диалог."}
+        })
         insights.addView(aiCard)
         val answerCard=card()
         answerCard.addView(label("Персональный помощник",19f,teal,true))
