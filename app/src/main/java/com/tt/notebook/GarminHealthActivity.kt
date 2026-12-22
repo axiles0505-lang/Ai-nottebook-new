@@ -363,9 +363,9 @@ class GarminHealthActivity : ComponentActivity() {
         daily.addView(header)
         header.addView(label("ПОСЛЕДНИЙ ПОЛНЫЙ ДЕНЬ",11f,muted,true))
         header.addView(label(date.format(DateTimeFormatter.ofPattern("dd.MM.yyyy")),22f,ink,true))
-        header.addView(label(if(readFinished) "$count из 6 показателей доступны" else syncMessage ?: "Данные ещё не прочитаны",13f,muted))
+        header.addView(label(if(readFinished) "$count из ${fields.size} показателей доступны" else syncMessage ?: "Данные ещё не прочитаны",13f,muted))
         val bar=ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply{
-            max=6;progress=count;progressTintList=android.content.res.ColorStateList.valueOf(teal)
+            max=fields.size;progress=count;importantForAccessibility=android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO;progressTintList=android.content.res.ColorStateList.valueOf(teal)
             progressBackgroundTintList=android.content.res.ColorStateList.valueOf(bg)
         }
         header.addView(bar,LinearLayout.LayoutParams(-1,dp(8)).apply{topMargin=dp(8)})
@@ -391,8 +391,12 @@ class GarminHealthActivity : ComponentActivity() {
                     else -> "Нет записи за день"
                 }
                 tile.addView(label(first?.first?.title ?: unavailable,12f,muted))
+                if(first!=null && chosen.size>values.size) {
+                    val missing=chosen.filter{p->values.none{it.first==p}}
+                    tile.addView(label(missing.joinToString(", "){it.title}+" · нет значения",11f,muted))
+                }
                 values.drop(1).forEach{(p,n)->tile.addView(label(p.title+" · "+valueText(n,m.unit),11f,muted))}
-                tile.contentDescription=m.name+" · "+(if(values.isEmpty()) unavailable else values.joinToString("; "){(p,n)->p.title+" "+valueText(n,m.unit)})+" · Подробнее"
+                tile.contentDescription=m.name+" · "+(if(values.isEmpty()) unavailable else values.joinToString("; "){(p,n)->p.title+" "+valueText(n,m.unit)})+(if(values.isNotEmpty() && chosen.size>values.size) "; Нет значения: "+chosen.filter{p->values.none{it.first==p}}.joinToString(", "){it.title} else "")+" · Подробнее"
                 row.addView(tile,LinearLayout.LayoutParams(0,-1,1f).apply{setMargins(dp(3),dp(3),dp(3),dp(3))})
             }
             daily.addView(row)
