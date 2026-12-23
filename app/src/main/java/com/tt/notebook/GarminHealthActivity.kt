@@ -140,7 +140,7 @@ class GarminHealthActivity : ComponentActivity() {
     }
     private fun updateAiStatus() {
         if(!::aiStatus.isInitialized)return
-        aiStatus.text=if(aiEndpoint().isBlank()||aiSessionToken.isBlank()) "Встроенные локальные подсказки доступны · диалоговая модель ещё не подключена разработчиком"
+        aiStatus.text=if(!localSettings.getBoolean("ai_cloud_opt_in",false)||aiEndpoint().isBlank()||aiSessionToken.isBlank()) "Встроенные локальные подсказки доступны · диалоговая модель ещё не подключена разработчиком"
             else "Тестовый сервер модели настроен · соединение ещё не проверено"
         aiAsk.isEnabled=!aiBusy
     }
@@ -151,8 +151,8 @@ class GarminHealthActivity : ComponentActivity() {
         fields.addView(url);fields.addView(token)
         fields.addView(TextView(this).apply{text="Токен хранится только до закрытия приложения. Ключ OpenAI должен храниться на твоём сервере. Используй только доверенный HTTPS-адрес."})
         val dialog=android.app.AlertDialog.Builder(this).setTitle("Подключение ИИ").setView(fields)
-            .setNegativeButton("Отмена",null).setNeutralButton("Отключить"){_,_->localSettings.edit().remove("ai_endpoint").apply();aiSessionToken="";aiConversation.clear();updateAiStatus()}
-            .setPositiveButton("Сохранить",null).create()
+            .setNegativeButton("Отмена",null).setNeutralButton("Отключить"){_,_->localSettings.edit().remove("ai_endpoint").remove("ai_cloud_opt_in").apply();aiSessionToken="";aiConversation.clear();updateAiStatus()}
+            .setPositiveButton("Включить облачный режим",null).create()
         dialog.setOnShowListener{
             dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val value=url.text.toString().trim()
@@ -160,7 +160,7 @@ class GarminHealthActivity : ComponentActivity() {
                 if(uri==null || uri.scheme!="https" || uri.host.isNullOrBlank() || uri.userInfo!=null || uri.fragment!=null || uri.rawQuery!=null){
                     url.error="Укажи полный HTTPS-адрес без логина, параметров и фрагмента";return@setOnClickListener
                 }
-                localSettings.edit().putString("ai_endpoint",value).apply()
+                localSettings.edit().putString("ai_endpoint",value).putBoolean("ai_cloud_opt_in",true).apply()
                 aiConversation.clear()
                 aiSessionToken=token.text.toString().trim()
                 updateAiStatus();dialog.dismiss()
@@ -210,6 +210,9 @@ class GarminHealthActivity : ComponentActivity() {
     }
     private fun askAi() {
         if(aiBusy)return
+        if(!localSettings.getBoolean("ai_cloud_opt_in",false)){
+            aiAnswer.text="Офлайн-модель ещё не установлена. Ниже — локальная статистика, не генеративный ответ. Облачный режим отключён.\n\n"+localCoach();return
+        }
         val endpoint=aiEndpoint()
         val token=aiSessionToken
         if(endpoint.isBlank()||token.isBlank()){aiAnswer.text="Диалоговая модель пока недоступна. Ниже — локальные подсказки, а не ответ на вопрос.\n\n"+localCoach();return}
