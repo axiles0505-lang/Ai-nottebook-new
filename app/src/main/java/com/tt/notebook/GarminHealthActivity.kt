@@ -77,7 +77,7 @@ class GarminHealthActivity : ComponentActivity() {
         fields.addView(label("Режим и предпочтения",14f,ink,true))
         fields.addView(routine)
         android.app.AlertDialog.Builder(this).setTitle("Мой профиль")
-            .setMessage("Профиль хранится локально и не включается в запросы к серверу. При сохранении локальной сводки цель и режим могут попасть в историю.")
+            .setMessage("Профиль хранится локально. Цель и режим включаются в запрос к модели только после просмотра и явного подтверждения передачи. При сохранении локальной сводки они могут попасть в историю.")
             .setView(fields).setNegativeButton("Отмена",null)
             .setNeutralButton("Очистить"){_,_->localSettings.edit().remove("health_personal_goal").remove("health_personal_routine").apply();aiAnswer.text=localCoach()}
             .setPositiveButton("Сохранить"){_,_->localSettings.edit().putString("health_personal_goal",input.text.toString().trim()).putString("health_personal_routine",routine.text.toString().trim()).apply();aiAnswer.text=localCoach()}
