@@ -1012,6 +1012,21 @@ class GarminHealthActivity : ComponentActivity() {
         })
         aiAsk=action("Задать вопрос модели",false){askAi()}
         aiCard.addView(aiAsk)
+        aiCard.addView(action("Последний обмен со специалистом",false){
+            val exchange=aiConversation[selectedCoach().name]
+            if(exchange==null){
+                android.app.AlertDialog.Builder(this).setTitle("История диалога")
+                    .setMessage("В текущем сеансе пока нет ответа модели. История не сохраняется после закрытия приложения.")
+                    .setPositiveButton("Закрыть",null).show()
+            }else{
+                val history=ScrollView(this).apply{addView(TextView(this@GarminHealthActivity).apply{
+                    setPadding(dp(20),dp(12),dp(20),dp(12));textSize=15f;setTextIsSelectable(true)
+                    text="Вопрос:\n"+exchange.first+"\n\nОтвет:\n"+exchange.second
+                })}
+                android.app.AlertDialog.Builder(this).setTitle("Последний обмен · текущий сеанс")
+                    .setView(history).setPositiveButton("Закрыть",null).show()
+            }
+        })
         aiCard.addView(action("Новый диалог специалиста",false){
             if(!aiBusy){aiConversation.remove(selectedCoach().name);aiQuestion.setText("");aiAnswer.text="Начат новый диалог."}
         })
