@@ -233,7 +233,7 @@ class GarminHealthActivity : ComponentActivity() {
     }
     private fun sendAi(endpoint:String,token:String,question:String,data:String,modeKey:String,userQuestion:String) {
         if(aiBusy)return
-        aiBusy=true;aiAsk.isEnabled=false;aiAnswer.text="Запрос отправляется…"
+        aiBusy=true;aiAsk.isEnabled=false;coachMode.isEnabled=false;aiAnswer.text="Запрос отправляется…"
         scope.launch {
             try{
                 val result=withContext(Dispatchers.IO){
@@ -270,7 +270,7 @@ class GarminHealthActivity : ComponentActivity() {
                 aiStatus.text="Ответ ИИ получен · данные отправлены по подтверждению"
             }catch(e:CancellationException){throw e}
              catch(e:Exception){if(selectedCoach().name==modeKey) aiAnswer.text=if(e is IllegalStateException)e.message.orEmpty() else "Не удалось связаться с сервером. Проверь адрес, интернет и настройки.";aiStatus.text="Запрос не завершён"}
-            finally{aiBusy=false;aiAsk.isEnabled=true}
+            finally{aiBusy=false;aiAsk.isEnabled=true;coachMode.isEnabled=true}
         }
     }
     private lateinit var scroll: ScrollView
